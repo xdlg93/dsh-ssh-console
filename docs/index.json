@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "title": {
+    "en": "DSH SSH terminal",
+    "zh": "DSH SSH 终端"
+  },
+  "description": {
+    "en": "Open SSH terminals inside DSH and type the password right in the terminal.",
+    "zh": "在 DSH 里直接打开 SSH 终端，密码就在终端里输入。"
+  },
+  "metadata": {
+    "keywords": [
+      "dsh",
+      "dsh-plugin",
+      "ssh",
+      "terminal",
+      "remote",
+      "ops"
+    ]
+  },
+  "plugins": [
+    {
+      "name": "dsh-ssh-console",
+      "title": {
+        "en": "SSH terminal",
+        "zh": "SSH 终端"
+      },
+      "description": {
+        "en": "SSH terminals inside the DSH web UI. Connect to the machine DSH runs on, any host on its LAN, or any server reachable over SSH. The password is typed into the terminal and never written to disk.",
+        "zh": "在 DSH 网页里直接打开 SSH 终端。可连 DSH 所在机器、局域网主机，或任何可通过 SSH 访问的服务器。密码在终端里输入，不落盘。"
+      },
+      "icon": "icons/dsh-ssh-console.svg",
+      "author": "xdlg93",
+      "homepage": "https://github.com/xdlg93/dsh-ssh-console#readme",
+      "repository": {
+        "url": "https://github.com/xdlg93/dsh-ssh-console"
+      },
+      "metadata": {
+        "keywords": [
+          "deepseek-harness",
+          "dsh",
+          "dsh-plugin",
+          "ssh",
+          "terminal",
+          "remote-access",
+          "ops"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797142006,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xdlg93/dsh-ssh-console",
+            "commit": "3b86a87e6350a9350426ee2ba038863e5eb4bfb9"
+          },
+          "engines": {
+            "dsh": "^0.2.3-alpha.2"
+          },
+          "tgz": "https://xdlg93.github.io/dsh-ssh-console/pkg/dsh-ssh-console-0.1.0.tgz",
+          "tgzSha256": "f973f8b53f5507cc9e4774208b0b8a85234b153f75707691f39ca9d1fecaba88"
+        }
+      ]
+    }
+  ]
+}
