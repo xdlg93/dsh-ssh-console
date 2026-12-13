@@ -115,6 +115,10 @@ class LightTerminal {
     this.alternate = null      // 备用屏幕内容
 
     this.charWidth = 8
+    // 是否跟随输出滚到底部。用户往上翻历史时置 false。
+    this.followOutput = true
+    // 正在程序滚动时为 true，用来忽略自己触发的 scroll 事件
+    this.autoScrolling = false
     this.parserState = 'text'  // text | esc | csi | osc
     this.csiBuffer = ''
     this.decoder = new TextDecoder('utf-8')
@@ -130,9 +134,17 @@ class LightTerminal {
     const root = document.createElement('div')
     root.className = 'dsh-ssh-term'
     root.style.cssText = [
-      'position:relative',
+      // iOS 上滚动容器别用 relative：它会让 Safari 在滚动时反复重排，
+      // 表现就是内容跳动、被截断、滚一半停住。
+      'position:static',
       'overflow-y:auto',
       'overflow-x:hidden',
+      // iOS 惯性滚动必需，缺了这行滚起来又涩又容易卡住
+      '-webkit-overflow-scrolling:touch',
+      // 滚动到边界时不要把滚动传给外层（否则整个页面跟着弹）
+      'overscroll-behavior:contain',
+      // 纵向也不要把滚动甩给外层，否则整页会跟着弹
+      'overscroll-behavior-y:contain',
       // 底色跟随 DSH 主题：浅色用浅底深字，深色用深底亮字。
       // 具体值由注入的 CSS 变量决定，见 apply() 里的主题样式。
       'background:var(--ssh-term-bg, #1e1e1e)',
@@ -146,11 +158,22 @@ class LightTerminal {
       'white-space:pre-wrap',
       'overflow-wrap:anywhere',
       'word-break:break-all',
-      'height:100%',
+      'min-height:0',
+      'flex:1 1 auto',
       'cursor:text',
+      // iOS 上显式声明可选中，否则长按不会出选择手柄和"拷贝"菜单
+      '-webkit-user-select:text',
+      'user-select:text',
+      // 关掉长按弹出的"链接预览"和点击高亮，这两样在终端里很碍事
+      '-webkit-touch-callout:none',
+      '-webkit-tap-highlight-color:transparent',
     ].join(';')
 
     const pre = document.createElement('pre')
+    // 不要给 pre 设 min-height:100%。
+    // 那会让内容区永远至少撑满容器：键盘弹出时容器变矮、屏幕行数减少，
+    // 但 pre 仍按旧高度算，多出来的部分就变成一条长滚动条 + 一大片空白。
+    // 防橡皮筋交给容器的 overscroll-behavior，不用撑高度。
     pre.style.cssText = 'margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-all;'
     root.appendChild(pre)
 
@@ -159,7 +182,15 @@ class LightTerminal {
     sink.setAttribute('autocapitalize', 'off')
     sink.setAttribute('autocorrect', 'off')
     sink.setAttribute('spellcheck', 'false')
+    // -webkit-touch-callout:none 关掉长按菜单；user-select:none 让它不能被选中，
+    // 两者合起来 iOS 就不会在它上面弹"粘贴"。
     sink.style.cssText = 'position:absolute;opacity:0;width:1px;height:1px;left:0;top:0;border:0;padding:0;resize:none;'
+      + '-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;'
+    // sink 是真正的输入元素，iOS 会在它上面弹"粘贴"菜单。
+    // 点快捷键条时焦点会落到它身上，那个菜单就会冒出来——
+    // 这正是"点 ↑↓ 却弹出剪贴板"的原因。这里把菜单全部掐掉。
+    sink.setAttribute('autocorrect', 'off')
+    sink.addEventListener('contextmenu', e => e.preventDefault())
     root.appendChild(sink)
 
     this.root = root
@@ -170,13 +201,39 @@ class LightTerminal {
 
   #bindInput() {
     this.root.tabIndex = 0
+    // 鼠标：点空白处抢焦点，但已有选中时不打断（方便复制）。
+    // 触摸完全不拦截——长按选择、放大镜、系统菜单都交给 iOS/Android 自己处理，
+    // 一旦 preventDefault 了长按，用户就选不中任何东西。
     this.root.addEventListener('mousedown', e => {
-      // 允许选中复制；只有没选中文本时才抢焦点
+      if (e.pointerType === 'touch') return
       if (window.getSelection()?.toString()) return
       e.preventDefault()
       this.root.focus()
       this.sink.focus({ preventScroll: true })
     })
+
+    // 触摸点一下：只聚焦，不阻止默认行为。
+    // 用 touchend 而不是 touchstart，让系统的长按/双击选词有机会先触发。
+    this.root.addEventListener('touchend', e => {
+      if (window.getSelection()?.toString()) return
+      // 不 preventDefault：否则会掐掉 iOS 的放大镜与"拷贝"菜单
+      this.sink.focus({ preventScroll: true })
+    })
+
+    // 用户自己滚动：离开底部就暂停跟随，滑回底部就恢复。
+    //
+    // 关键是区分"用户滚的"和"程序滚的"：scrollToBottom() 改 scrollTop
+    // 同样会触发 scroll 事件，如果一律按距离判断，程序刚滚到底又会被
+    // 判成"用户往上翻了"，自动跟随就永久失效——这正是"内容不自动滚动"。
+    this.root.addEventListener('scroll', () => {
+      if (this.autoScrolling) return
+      const distance = this.root.scrollHeight - this.root.scrollTop - this.root.clientHeight
+      this.followOutput = distance < 80
+    }, { passive: true })
+
+    // 触摸/滚轮一开始就说明是用户操作
+    this.root.addEventListener('touchmove', () => { this.autoScrolling = false }, { passive: true })
+    this.root.addEventListener('wheel', () => { this.autoScrolling = false }, { passive: true })
 
     this.root.addEventListener('keydown', e => {
       const seq = encodeKey(e)
@@ -192,11 +249,42 @@ class LightTerminal {
       if (text) this.onInput?.(text.replace(/\r?\n/g, '\r'))
     })
 
-    // 输入法：只在组合结束时提交
+    // 移动端软键盘：普通字符走 input 事件，中文等输入法走 compositionend。
+    // 用 composing 标记避免输入法组合过程中把中间态发出去。
+    let composing = false
+    this.sink.addEventListener('compositionstart', () => { composing = true })
     this.sink.addEventListener('compositionend', e => {
+      composing = false
       if (e.data) this.onInput?.(e.data)
       this.sink.value = ''
     })
+    this.sink.addEventListener('input', () => {
+      if (composing) return
+      const value = this.sink.value
+      if (!value) return
+      this.sink.value = ''
+      // 软键盘的回车是换行符，终端要的是回车符
+      this.onInput?.(value.replace(/\n/g, '\r'))
+    })
+  }
+
+  /**
+   * 发送一段终端序列（供界面上的快捷键按钮调用）。
+   *
+   * 软键盘没有方向键、Ctrl、Esc，只能靠界面按钮补；
+   * 这里统一走 onInput，和真实按键是同一条路径。
+   */
+  sendKey(sequence) {
+    this.onInput?.(sequence)
+    // 只在键盘已经弹起时才把焦点还给 textarea。
+    //
+    // 之前这里无条件 focus()：键盘本来是收起的，点按钮→textarea 拿到焦点
+    // →iOS 弹起键盘→按钮的 preventDefault 让焦点又丢了→键盘立刻缩回去。
+    // 用户看到的就是"闪一下又消失"。
+    // 判断依据是 document.activeElement：键盘弹着的时候它就是 sink。
+    if (document.activeElement === this.sink) {
+      this.focus()
+    }
   }
 
   #bindResize() {
@@ -207,7 +295,13 @@ class LightTerminal {
       const charWidth = this.#charWidth()
       const lineHeight = parseFloat(getComputedStyle(this.root).lineHeight) || 17
       const cols = Math.max(20, Math.floor((rect.width - 20) / charWidth))
-      const rows = Math.max(5, Math.floor((rect.height - 16) / lineHeight))
+      // 行列必须严格按容器算。之前 rows 有个 Math.max(5, ...) 下限：
+      // 键盘弹出把容器压得很矮时，实际只放得下 3 行，但 rows 被抬到 5，
+      // 多出的 2 行把 pre 撑高，于是出现一条很长的滚动条和一大片空白。
+      // 下限取 3：键盘弹出时通常还剩 3-5 行可显示。
+      // 取 1 会让 #fitScreen 把几乎所有内容推进 scrollback，
+      // 用户回滚时看到一片历史，反而更乱。
+      const rows = Math.max(3, Math.floor((rect.height - 16) / lineHeight))
       if (cols !== this.cols || rows !== this.rows) {
         this.cols = cols
         this.rows = rows
@@ -259,9 +353,63 @@ class LightTerminal {
 
   /** 尺寸变化后把旧内容裁/补到新网格。 */
   #fitScreen(old) {
+    // 行数变化要双向处理：
+    //   变少（键盘弹出、折叠侧栏）→ 多出的行推进 scrollback，别丢
+    //   变多（键盘收起、展开侧栏）→ 从 scrollback 末尾取回来填满
+    // 只做前一半的话，键盘收起后 screen 下半截是空的，
+    // 看起来就是"中间一大片空白、命令行被截断"。
+    const overflow = old.length - this.rows
+
+    if (overflow > 0) {
+      if (this.alternate === null) {
+        for (let y = 0; y < overflow; y++) {
+          this.scrollback.push(old[y])
+          if (this.scrollback.length > this.maxScrollback) this.scrollback.shift()
+        }
+      }
+      const next = this.#blankScreen()
+      for (let y = 0; y < this.rows; y++) {
+        const srcY = overflow + y
+        if (srcY >= old.length) break
+        for (let x = 0; x < Math.min(old[srcY]?.length ?? 0, this.cols); x++) {
+          next[y][x] = old[srcY][x]
+        }
+      }
+      return next
+    }
+
+    if (overflow < 0) {
+      // 行数变多：先从 scrollback 尾部搬回最上面几行，补足差额
+      const need = -overflow
+      const back = []
+      if (this.alternate === null) {
+        while (back.length < need && this.scrollback.length > 0) {
+          back.unshift(this.scrollback.pop())
+        }
+      }
+      const next = this.#blankScreen()
+      // 搬回来的行放最上面，原 screen 内容接在下面
+      let dst = 0
+      for (const line of back) {
+        for (let x = 0; x < Math.min(line.length, this.cols); x++) next[dst][x] = line[x]
+        dst += 1
+      }
+      for (let y = 0; y < old.length && dst < this.rows; y++, dst++) {
+        for (let x = 0; x < Math.min(old[y]?.length ?? 0, this.cols); x++) {
+          next[dst][x] = old[y][x]
+        }
+      }
+      // 光标跟着下移搬回来的行数
+      this.cursorY = Math.min(this.rows - 1, this.cursorY + back.length)
+      return next
+    }
+
+    // 行数没变，只处理列变化
     const next = this.#blankScreen()
     for (let y = 0; y < Math.min(old.length, this.rows); y++) {
-      for (let x = 0; x < Math.min(old[y].length, this.cols); x++) next[y][x] = old[y][x]
+      for (let x = 0; x < Math.min(old[y]?.length ?? 0, this.cols); x++) {
+        next[y][x] = old[y][x]
+      }
     }
     return next
   }
@@ -692,15 +840,54 @@ class LightTerminal {
       }
     }
 
-    // 只有当前就在底部时才跟随滚动，避免打断用户回看历史。
-    const nearBottom = this.root.scrollHeight - this.root.scrollTop - this.root.clientHeight < 60
-    if (nearBottom) this.root.scrollTop = this.root.scrollHeight
+    // 跟随到底部。
+    //
+    // 用标志位而不是"离底部多远"来判断：键盘弹出、旋转屏幕都会改变
+    // clientHeight，按距离算会把用户按在中间不动。
+    // 只有用户自己往上滑了，才停止自动跟随。
+    if (this.followOutput) this.scrollToBottom()
+  }
+
+  /**
+   * 在终端顶部短暂显示一句提示。
+   *
+   * 粘贴失败这类"什么都没发生"的情况，用户会以为按钮坏了，
+   * 给一句话说明该怎么做。
+   */
+  showHint(text, ms = 3000) {
+    if (this.hintTimer) clearTimeout(this.hintTimer)
+    this.hintEl?.remove()
+    const el = document.createElement('div')
+    el.textContent = text
+    el.style.cssText = [
+      'position:absolute', 'left:8px', 'right:8px', 'top:8px', 'z-index:5',
+      'padding:8px 12px', 'border-radius:8px', 'font-size:13px',
+      'background:rgba(0,0,0,.82)', 'color:#fff', 'text-align:center',
+      'pointer-events:none',
+    ].join(';')
+    this.root.appendChild(el)
+    this.hintEl = el
+    this.hintTimer = setTimeout(() => { el.remove(); this.hintEl = null }, ms)
+  }
+
+  /** 滚到最底。给"回到底部"按钮和键盘收起后调用。 */
+  scrollToBottom() {
+    this.autoScrolling = true
+    this.root.scrollTop = this.root.scrollHeight
+    this.followOutput = true
+    // 下一帧再解除标记，让这次的 scroll 事件被跳过
+    requestAnimationFrame(() => { this.autoScrolling = false })
   }
 
   /** 聚焦到终端，用户可以直接敲键盘。 */
   focus() {
-    this.root.focus({ preventScroll: true })
-    this.sink.focus({ preventScroll: true })
+    // 只聚焦隐藏的 textarea，不要先 focus 外层 div：
+    // 先 div 后 textarea 会让 textarea 短暂失焦，iOS 可能趁这一瞬间收起键盘。
+    try {
+      this.sink.focus({ preventScroll: true })
+    } catch {
+      this.sink.focus()
+    }
   }
 
   /**
@@ -834,6 +1021,7 @@ function encodeKey(e) {
       connected: '已连接',
       disconnected: '连接已断开',
       reconnect: '重新连接',
+      scrollToBottom: '回到底部',
       close: '关闭',
       trustTitle: '首次连接这台服务器',
       trustBody: '无法确认这是你要连的服务器。请核对指纹：',
@@ -870,6 +1058,7 @@ function encodeKey(e) {
       connected: 'Connected',
       disconnected: 'Disconnected',
       reconnect: 'Reconnect',
+      scrollToBottom: 'Scroll to bottom',
       close: 'Close',
       trustTitle: 'First connection to this server',
       trustBody: 'This host cannot be verified. Compare the fingerprint:',
@@ -883,18 +1072,28 @@ function encodeKey(e) {
     // ── 样式（只用 DSH 主题 token） ─────────────────────────────────────
     const styles = {
       page: {
-        display: 'flex', height: '100%', width: '100%', minHeight: 0, minWidth: 0,
+        display: 'flex', width: '100%', minHeight: 0, minWidth: 0,
         overflow: 'hidden',
-        position: 'relative', zIndex: 1,
+        // 不要 z-index：之前设了 zIndex:1 又 position:relative，
+        // 会让整个面板压在 DSH 侧栏之上，横屏时展开按钮和标签页的叉
+        // 就点不动了。交给正常的 DOM 顺序即可。
         background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-text-l1)',
+        // 填满 DSH 给的那一格，同时不超过可视视口。
+        // height:100% 负责填满，max-height:100dvh 负责在键盘弹出时收缩——
+        // 两个一起用，既不会盖住 DSH 的按钮，也不会伸到键盘底下。
+        height: '100%',
+        maxHeight: '100dvh',
       },
       sidebar: {
         width: 240, flex: '0 0 240px', display: 'flex', flexDirection: 'column',
-        borderRight: '1px solid var(--dsw-alias-border-l1)',
+        // 分隔线改由 main 的 borderLeft 画：那样从顶部一直贯到底，
+        // 不会在快捷键条那一行断掉（侧栏自己画只能画到侧栏底部）。
         minHeight: 0, height: '100%', overflow: 'hidden',
         background: 'var(--dsw-alias-bg-base)',
       },
       sidebarCollapsed: { width: 44, flex: '0 0 44px' },
+      // 折叠时头部只放一个按钮，居中显示，和下面的主机图标对齐
+      sidebarHeadCollapsed: { justifyContent: 'center', padding: '10px 0' },
       // 行内编辑/删除按钮：和头部新建按钮同一套外框与尺寸。
       iconBtn: {
         border: '1px solid var(--dsw-alias-border-l1)', background: 'transparent',
@@ -904,19 +1103,35 @@ function encodeKey(e) {
         fontSize: 16, lineHeight: 1,
       },
       // 头部按钮：图标要够大，用固定方块保证点击热区
+      // 和 hostAvatar 保持完全相同的尺寸与圆角，
+      // 折叠态下展开按钮和主机图标才是同一条竖线。
       headBtn: {
         border: '1px solid var(--dsw-alias-border-l1)', background: 'transparent',
-        color: 'inherit', borderRadius: 6, cursor: 'pointer',
-        width: 30, height: 30, padding: 0, fontFamily: 'inherit',
+        color: 'inherit', borderRadius: 8, cursor: 'pointer',
+        width: 32, height: 32, padding: 0, fontFamily: 'inherit',
         display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-        fontSize: 16, lineHeight: 1,
+        fontSize: 16, lineHeight: 1, flex: '0 0 auto',
       },
+      // 和 tabBar 保持相同高度（36px），两边的横线才能接成一条直线。
+      // 之前一个是 padding 10px、一个是 6px，横线错开几像素，看着就是"没对齐"。
       sidebarHead: {
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '10px 12px', borderBottom: '1px solid var(--dsw-alias-border-l1)',
-        fontSize: 13, fontWeight: 600,
+        padding: '0 12px', height: 36, boxSizing: 'border-box',
+        borderBottom: '1px solid var(--dsw-alias-border-l1)',
+        fontSize: 13, fontWeight: 600, flex: '0 0 auto',
       },
       hostList: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6 },
+      // 悬浮在终端右下角的"回到底部"
+      jumpBottom: {
+        position: 'absolute', right: 14, bottom: 14,
+        width: 40, height: 40, borderRadius: 20, padding: 0,
+        border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-overlay)',
+        color: 'inherit', cursor: 'pointer',
+        fontSize: 18, lineHeight: 1, fontFamily: 'inherit',
+        boxShadow: '0 2px 8px rgba(0,0,0,.18)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+      },
       // 折叠态：只显示主机名首字，宽度固定 44px 不随内容变化
       hostListCompact: {
         flex: 1, minHeight: 0, overflowY: 'auto', padding: '6px 0',
@@ -942,10 +1157,21 @@ function encodeKey(e) {
       hostRowActive: { background: 'var(--dsw-alias-appearance-selected-fill)' },
       hostName: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       hostAddr: { fontSize: 11, opacity: 0.6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-      main: { flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, background: 'var(--dsw-alias-bg-base)' },
+      main: {
+        flex: 1, display: 'flex', flexDirection: 'column',
+        minWidth: 0, minHeight: 0,
+        background: 'var(--dsw-alias-bg-base)',
+        // 整条竖分隔线用外阴影画，不用 border 也不用 inset：
+        // border 会被 overflow:hidden 的子元素盖掉一截，inset 阴影同理。
+        // 外阴影画在元素左边界之外，任何子元素都盖不住，线一定贯通。
+        boxShadow: '-1px 0 0 0 var(--dsw-alias-border-l1)',
+        overflow: 'hidden',
+      },
       tabBar: {
-        display: 'flex', alignItems: 'center', gap: 4, padding: '6px 8px',
-        borderBottom: '1px solid var(--dsw-alias-border-l1)', overflowX: 'auto', flex: '0 0 auto',
+        display: 'flex', alignItems: 'center', gap: 4,
+        padding: '0 8px', height: 36, boxSizing: 'border-box',
+        borderBottom: '1px solid var(--dsw-alias-border-l1)',
+        overflowX: 'auto', flex: '0 0 auto',
       },
       tab: {
         display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px',
@@ -1029,6 +1255,71 @@ function encodeKey(e) {
       const source = (host.name || host.username || '?').trim()
       const first = [...source][0] ?? '?'
       return /^[\p{L}\p{N}]/u.test(first) ? first.toUpperCase() : first
+    }
+
+    /**
+     * 跟随可视视口高度（键盘弹出时它会变小）。
+     *
+     * iOS 软键盘弹出不会改变 window.innerHeight，也不会触发 resize，
+     * 只会让 visualViewport 变矮。不用它的话，底部那排快捷键就被键盘盖住，
+     * 表现为"要滚到最下面才看得到"。
+     */
+    function useViewportHeight() {
+      const [state, setState] = useState({ height: null, keyboardBottom: 0 })
+      useEffect(() => {
+        const vv = window.visualViewport
+        if (!vv) return undefined
+        const update = () => {
+          const covered = window.innerHeight - vv.height - vv.offsetTop
+          setState(prev => {
+            const next = {
+              height: Math.round(vv.height),
+              keyboardBottom: covered > 80 ? Math.round(covered) : 0,
+            }
+            // 值没变就不 setState，避免每帧重渲染
+            if (prev.height === next.height && prev.keyboardBottom === next.keyboardBottom) return prev
+            return next
+          })
+        }
+        update()
+        vv.addEventListener('resize', update)
+        vv.addEventListener('scroll', update)
+        // iOS 第二次弹键盘时 visualViewport 的 resize 有时不触发，
+        // 用 window.resize 和定时轮询兜底。轮询只在页面可见时跑。
+        window.addEventListener('resize', update)
+        const timer = setInterval(() => {
+          if (document.visibilityState === 'visible') update()
+        }, 400)
+        return () => {
+          vv.removeEventListener('resize', update)
+          vv.removeEventListener('scroll', update)
+          window.removeEventListener('resize', update)
+          clearInterval(timer)
+        }
+      }, [])
+      return state
+    }
+
+    /**
+     * 订阅一个媒体查询。
+     *
+     * 手机横竖屏切换、iPad 分屏都会改变可用宽度，布局要跟着变，
+     * 不能只在挂载时读一次。
+     */
+    function useMediaQuery(query) {
+      const [matches, setMatches] = useState(() =>
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia(query).matches
+          : false)
+      useEffect(() => {
+        if (typeof window.matchMedia !== 'function') return undefined
+        const mql = window.matchMedia(query)
+        const onChange = () => setMatches(mql.matches)
+        onChange()
+        mql.addEventListener('change', onChange)
+        return () => mql.removeEventListener('change', onChange)
+      }, [query])
+      return matches
     }
 
     // ── 图标 ─────────────────────────────────────────────────────────────
@@ -1121,6 +1412,221 @@ function encodeKey(e) {
             h('button', { style: styles.btnPrimary, onClick: submit }, t('save')))))
     }
 
+    // ── 软键盘快捷键条 ───────────────────────────────────────────────────
+    /**
+     * 移动端没有物理键盘，方向键、Ctrl、Esc、Tab 这些只能靠按钮补。
+     *
+     * 桌面端不显示（有真键盘），只在触摸设备出现，
+     * 免得白占一行高度。
+     */
+    // 顺序按使用频率排：方向键和粘贴在最前，常用的左手边。
+    // Ctrl-C 保留：数字键盘的删除键只删字符，中断正在跑的程序必须靠它。
+    const TOUCH_KEYS = [
+      { label: '↑', seq: '\x1b[A', title: '上一条' },
+      { label: '↓', seq: '\x1b[B', title: '下一条' },
+      { label: '←', seq: '\x1b[D', title: '左移' },
+      { label: '→', seq: '\x1b[C', title: '右移' },
+      { label: 'Tab', seq: '\t', title: '补全' },
+      { label: '^C', seq: '\x03', title: '中断当前程序' },
+      { label: '^L', seq: '\x0c', title: '清屏' },
+      { label: 'Esc', seq: '\x1b', title: '退出 / 取消' },
+    ]
+
+    /**
+     * 快捷键条上的一个按钮。
+     *
+     * 触摸设备只走 touchstart：click 在 iOS 上本来就有延迟，
+     * 而且 touchstart + click 会各触发一次，同一个键就发了两遍。
+     * 非触摸设备（鼠标）才走 click。
+     */
+    function KeyButton({ label, title, onPress }) {
+      const isTouchDevice = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0
+      // 同一个按钮在极短时间内只认一次按压。
+      // 即使某些浏览器 touchstart 之后又补发 click，也不会重复发送。
+      const lastFired = useRef(0)
+      const fire = () => {
+        const now = Date.now()
+        if (now - lastFired.current < 400) return
+        lastFired.current = now
+        onPress()
+      }
+      // 用 div 而不是 button：button 是「可聚焦元素」，点它会让隐藏的
+      // textarea 失焦，iOS 于是把软键盘收起来，用户得再点一次输入区。
+      // div 不参与焦点管理，点完键盘不会掉。
+      // 键盘弹着的时候，点按钮会让 textarea 失焦、键盘缩回去，
+      // 所以要把焦点还给它。但**只在键盘已经弹起时**才这么做：
+      // 键盘本来收着时去 focus，会把它弹起来，紧接着 preventDefault
+      // 又让它缩回去，用户看到的就是"闪一下又消失"。
+      const keepKeyboard = () => {
+        const sink = document.querySelector('.dsh-ssh-term textarea')
+        if (!sink) return
+        // activeElement 是 sink 说明键盘此刻正开着
+        if (document.activeElement !== sink) return
+        try {
+          sink.focus({ preventScroll: true })
+        } catch {
+          sink.focus()
+        }
+      }
+      const handlers = isTouchDevice
+        ? {
+            onTouchStart: e => {
+              e.preventDefault()
+              keepKeyboard()
+              fire()
+            },
+            // 部分 iOS 版本在 touchstart 之后还会发 mousedown，
+            // 一并发就又把焦点抢走，这里也拦掉
+            onMouseDown: e => e.preventDefault(),
+          }
+        : { onClick: e => { e.preventDefault(); fire() } }
+      return h('div', {
+        role: 'button',
+        'aria-label': title,
+        title,
+        style: keyBtnStyle(),
+        ...handlers,
+      }, label)
+    }
+
+    /**
+     * 底部快捷键条。
+     *
+     * 用 position:fixed 钉在可视视口底部，而不是跟着 flex 布局走。
+     *
+     * 原因：iOS 软键盘弹出时，页面布局高度并不会跟着变，只是被键盘盖住。
+     * 靠 flex 把工具栏推到"容器底部"是不可靠的——容器底部往往在键盘下面，
+     * 于是工具栏跑到屏幕中间、和键盘之间留一大段空白。
+     * fixed + visualViewport 偏移才是唯一稳定的做法。
+     */
+    function KeyBar({ term, collapsed, onToggle }) {
+      // 收起态：只留一条窄把手，点一下展开。
+      // 键盘弹出时自动收起，避免被 iOS 的输入辅助栏压住。
+      if (collapsed) {
+        return h('div', {
+          style: {
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            flex: '0 0 auto', height: 22,
+            background: 'var(--dsw-alias-bg-l1)',
+            borderTop: '1px solid var(--dsw-alias-border-l1)',
+            WebkitUserSelect: 'none', userSelect: 'none',
+          },
+        }, h('div', {
+          role: 'button',
+          'aria-label': '展开快捷键',
+          onTouchStart: e => { e.preventDefault(); onToggle() },
+          onClick: e => { e.preventDefault(); onToggle() },
+          style: {
+            display: 'flex', alignItems: 'center', gap: 6,
+            padding: '0 14px', height: '100%', cursor: 'pointer',
+            fontSize: 11, opacity: 0.65,
+          },
+        }, '⌃ 快捷键'))
+      }
+
+      return h('div', {
+        style: {
+          display: 'flex', gap: 4, padding: '6px 8px',
+          overflowX: 'auto',
+          flex: '0 0 auto',
+          background: 'var(--dsw-alias-bg-l1)',
+          borderTop: '1px solid var(--dsw-alias-border-l1)',
+          WebkitUserSelect: 'none', userSelect: 'none',
+          scrollbarWidth: 'none',
+        },
+      },
+        // 收起按钮放最前，随时可以腾出空间
+        h('div', {
+          role: 'button',
+          'aria-label': '收起快捷键',
+          onTouchStart: e => { e.preventDefault(); onToggle() },
+          onClick: e => { e.preventDefault(); onToggle() },
+          style: { ...keyBtnStyle(), minWidth: 30, opacity: 0.6 },
+        }, '⌄'),
+        h(KeyButton, { key: 'paste', label: '^V', title: '粘贴', onPress: () => pasteInto(term) }),
+        TOUCH_KEYS.map(k => h(KeyButton, {
+          key: k.label,
+          label: k.label,
+          title: k.title,
+          onPress: () => term?.sendKey(k.seq),
+        })))
+    }
+
+    /**
+     * 快捷键按钮的统一外观。
+     *
+     * 之前每个按钮都带边框和独立底色，一排看过去全是小方框，很吵。
+     * 改成无边框 + 轻微底色：靠间距区分彼此，整体是一条干净的工具栏。
+     */
+    function keyBtnStyle() {
+      return {
+        // 窄一点，一栏能放下更多键；间距也收紧
+        flex: '0 0 auto', minWidth: 38, height: 32, padding: '0 6px',
+        border: 'none', borderRadius: 7,
+        background: 'var(--dsw-alias-bg-l2, rgba(127,127,127,.12))',
+        color: 'inherit',
+        fontFamily: 'inherit', fontSize: 14, cursor: 'pointer',
+        // div 不是按钮，要自己排文字
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        userSelect: 'none', WebkitUserSelect: 'none',
+        // 触摸时不要有高亮闪烁
+        WebkitTapHighlightColor: 'transparent',
+        // 彻底关掉长按菜单、双击缩放、拖拽：
+        // 之前点 ↑↓ 会弹出系统的"粘贴"菜单，就是这几项没关。
+        WebkitTouchCallout: 'none',
+        touchAction: 'manipulation',
+      }
+    }
+
+    /**
+     * 把剪贴板内容送进终端。
+     *
+     * 读剪贴板必须在用户手势里发起，否则 iOS 会静默拒绝。
+     * 读不到时退回"手动粘贴"提示，而不是什么都不发生。
+     */
+    /**
+     * 把剪贴板内容送进终端。
+     *
+     * iOS 要求读剪贴板必须发生在用户手势的同步调用栈里。用 await 包一层
+     * 就脱离了手势，readText() 会返回空字符串——这正是"点 ^V 什么都没粘贴"
+     * 的原因。所以这里不用 async，直接拿 Promise 再回调。
+     */
+    function pasteInto(term) {
+      if (!term) return
+      // 只在键盘已经弹起时才补焦点，理由同 KeyButton.keepKeyboard：
+      // 键盘收着时去 focus 会把它弹起又缩回，闪一下。
+      if (document.activeElement === term.sink) term.focus?.()
+
+      const write = text => {
+        if (!text) return
+        // 多行粘贴逐行执行；换行统一成回车
+        term.sendKey(text.replace(/\r?\n/g, '\r'))
+      }
+
+      // 路线一：Clipboard API。iOS 16.4+ 支持，但首次会弹权限询问。
+      if (navigator.clipboard?.readText) {
+        navigator.clipboard.readText().then(text => {
+          if (text) { write(text); return }
+          // 返回空串：要么剪贴板真的是空，要么权限被拒。
+          // 退到路线二，让用户自己触发一次系统粘贴。
+          requestManualPaste(term)
+        }).catch(() => requestManualPaste(term))
+        return
+      }
+
+      requestManualPaste(term)
+    }
+
+    /**
+     * 兜底：让用户用系统菜单粘贴。
+     *
+     * iOS 上读剪贴板经常被静默拒绝（返回空串）。这时候与其什么都不发生，
+     * 不如把终端聚焦并提示一句，用户长按输入区就能用系统的"粘贴"。
+     */
+    function requestManualPaste(term) {
+      term.showHint?.('长按输入区选择「粘贴」，或直接在键盘上点粘贴')
+    }
+
     // ── 会话仓库 ─────────────────────────────────────────────────────────
     /**
      * 持有所有 SSH 会话，生命周期长于 React 组件。
@@ -1138,6 +1644,8 @@ function encodeKey(e) {
         this.listeners = new Set()
         this.idleTimeoutMs = idleTimeoutMs
         this.idleTimer = null
+        // 页面被切走的时间点，用来判断"秒恢复"是否值得自动重连
+        this.hiddenAt = 0
         // 打开的标签页也要放在这里：ConsolePanel 卸载再挂载时，
         // 标签栏必须能恢复，否则会话还在但用户看不到它。
         this.openTabs = []          // [{hostId, title}]
@@ -1208,7 +1716,9 @@ function encodeKey(e) {
 
       #connect(session) {
         const { host } = session
-        const term = new LightTerminal(document.createElement('div'), {
+        // 重连时复用已有终端：屏幕内容和 scrollback 都还在，
+        // 用户能看到断开前的输出，而不是对着空屏重来。
+        const term = session.term ?? new LightTerminal(document.createElement('div'), {
           cols: 120,
           rows: 30,
           onInput: data => this.#onInput(session, data),
@@ -1330,10 +1840,12 @@ function encodeKey(e) {
 
       /** 用户主动重连（连接已断的情况下）。 */
       reconnect(session) {
-        session.term?.dispose()
-        session.term = null
+        // 保留终端（屏幕内容不丢），只重建 WebSocket。
+        // 断开期间用户仍能看到之前的输出，连上后接着往下写。
         session.closed = false
         session.pending = null
+        session.awaitingPassword = false
+        session.passwordBuf = ''
         this.#connect(session)
         this.#notify(session.hostId)
       }
@@ -1347,6 +1859,60 @@ function encodeKey(e) {
         session.term?.dispose()
         this.sessions.delete(hostId)
         this.#notify(hostId)
+      }
+
+      /**
+       * 页面回到前台时调用。
+       *
+       * 手机切后台后系统会挂起 WebSocket，回到前台时连接通常已经死了，
+       * 但 onclose 不一定触发。这里主动查一遍 readyState，把断掉的会话
+       * 标成 closed，让用户看到"重新连接"按钮，而不是对着一个死终端敲字。
+       */
+      /** 页面被切到后台。 */
+      markHidden() {
+        this.hiddenAt = Date.now()
+      }
+
+      /**
+       * 页面回到前台。
+       *
+       * iOS 切后台约 30 秒内 WebSocket 通常还活着，直接继续用就是真·秒恢复；
+       * 超过这个时间基本已经断了，此时自动重连一次——反正密码本来就要重输，
+       * 不如把"断开 + 重连"这一跳替用户省掉，直接回到 password: 提示。
+       *
+       * 但只对离开时间较短的会话自动重连：隔了很久（比如半小时）回来，
+       * 用户可能只是误触，不该突然弹出密码提示。
+       */
+      resumeAll() {
+        const now = Date.now()
+        const awayMs = this.hiddenAt ? now - this.hiddenAt : 0
+        this.hiddenAt = 0
+        const AUTO_RESUME_MS = 10 * 60 * 1000
+
+        for (const session of this.sessions.values()) {
+          const state = session.ws?.readyState
+          if (state === WebSocket.OPEN) {
+            // 连接还活着：把后台这段时间算作空闲，但不要立刻踢掉
+            session.lastActiveAt = now
+            continue
+          }
+          const wasLive = session.status === 'connected' || session.status === 'connecting'
+          if (!wasLive) continue
+
+          if (awayMs > 0 && awayMs <= AUTO_RESUME_MS && !session.closed) {
+            // 短暂离开后回来：自动重连，用户直接看到 password: 提示
+            session.lastActiveAt = now
+            this.reconnect(session)
+          } else {
+            session.status = 'closed'
+            session.message = ''
+          }
+        }
+        this.#notifyAll()
+      }
+
+      #notifyAll() {
+        for (const fn of this.listeners) fn(null)
       }
 
       /** 主题变了，把所有终端的行缓存清掉重绘。 */
@@ -1398,15 +1964,40 @@ function encodeKey(e) {
      * 它不持有连接：WebSocket 和终端模型都在 SessionStore 里。
      * 组件挂载时把终端的 DOM 接进来，卸载时只解绑，连接继续跑。
      */
-    function TerminalTab({ host, t, active, store, onStatus }) {
+    function TerminalTab({ host, t, active, store, onStatus, keyboardBottom }) {
       const holderRef = useRef(null)
+      // 触摸设备，或窄屏（手机横竖屏）。
+      // 只用 pointer:coarse 不够：iPad 接妙控键盘时是 fine，但用户照样会点屏幕。
+      const coarse = useMediaQuery('(pointer: coarse)')
+      const narrow = useMediaQuery('(max-width: 768px)')
+      const isTouch = coarse || narrow || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
+      // 用户手动把快捷键条钉住（键盘弹出时也保持展开）
+      const [keybarPinned, setKeybarPinned] = useState(false)
+      // 用户往上翻了历史 → 显示"回到底部"按钮
+      const [scrolledUp, setScrolledUp] = useState(false)
+
+      const jumpToBottom = useCallback(() => {
+        store.get(host.id)?.term?.scrollToBottom()
+        setScrolledUp(false)
+      }, [store, host.id])
+
+      // 轮询终端的跟随状态：终端在 store 里，没有直接的订阅通道，
+      // 每秒查一次足够了，开销可以忽略。
+      useEffect(() => {
+        const id = setInterval(() => {
+          const term = store.get(host.id)?.term
+          if (term) setScrolledUp(!term.followOutput)
+        }, 800)
+        return () => clearInterval(id)
+      }, [store, host.id])
       const [session, setSession] = useState(() => store.get(host.id))
       const [, forceRender] = useState(0)
 
       // 订阅这个主机的状态变化
       useEffect(() => {
         const unsub = store.subscribe(hostId => {
-          if (hostId !== host.id) return
+          // hostId 为 null 表示"全部刷新"（例如页面回到前台时的整体检查）
+          if (hostId !== null && hostId !== host.id) return
           setSession(store.get(host.id))
           forceRender(n => n + 1)
         })
@@ -1423,6 +2014,16 @@ function encodeKey(e) {
         if (active) requestAnimationFrame(() => { s.term?.measure?.(); s.term?.focus?.() })
         // 卸载时不关闭连接：这正是"切走再回来不用重输密码"的关键
       }, [store, host.id, active])
+
+      // 键盘弹出或收起都会改变可视高度，此时必须重新滚到底，
+      // 否则用户看到的是中间某一行，还得自己滑。
+      useEffect(() => {
+        const term = store.get(host.id)?.term
+        if (!term) return undefined
+        // 等一帧，让布局先按新高度排好
+        const id = requestAnimationFrame(() => term.scrollToBottom())
+        return () => cancelAnimationFrame(id)
+      }, [store, host.id, keyboardBottom])
 
       const acceptKey = async () => {
         if (!session?.pending) return
@@ -1449,7 +2050,33 @@ function encodeKey(e) {
                 onClick: () => store.reconnect(session),
               }, t('reconnect')))
           : null,
-        h('div', { ref: holderRef, style: { flex: 1, minHeight: 0 } }),
+        h('div', {
+          ref: holderRef,
+          style: {
+            flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
+            position: 'relative',
+          },
+        },
+          // 用户往上翻了历史时，给一个一键回到底部的按钮
+          scrolledUp
+            ? h('button', {
+                title: t('scrollToBottom'),
+                onTouchStart: e => { e.preventDefault(); jumpToBottom() },
+                onClick: e => { e.preventDefault(); jumpToBottom() },
+                style: styles.jumpBottom,
+              }, '↓')
+            : null),
+        // 快捷键条：
+        // 键盘弹出时 iOS 会把可视区压得很矮，这一条要么被辅助栏压住、
+        // 要么把终端挤没。所以做成可收起——键盘一弹出就自动收，
+        // 只留一个小把手；用户需要 ^C 这类键时再点开。
+        isTouch
+          ? h(KeyBar, {
+              term: session?.term,
+              collapsed: keyboardBottom > 0 && !keybarPinned,
+              onToggle: () => setKeybarPinned(v => !v),
+            })
+          : null,
         pending
           ? h('div', { style: styles.modalMask },
               h('div', { style: styles.modal },
@@ -1497,7 +2124,19 @@ function encodeKey(e) {
       const [editing, setEditing] = useState(null) // null | {} | host
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState('')
-      const [collapsed, setCollapsed] = useState(false)
+      // 窄屏（手机竖屏、iPad 分屏）默认收起侧栏，把宽度全留给终端；
+      // 宽屏（横屏、桌面）默认展开。用户手动切换后以用户的为准。
+      const { height: viewportHeight, keyboardBottom } = useViewportHeight()
+      // 记录面板在正常布局里的位置和宽度，键盘弹出改用 fixed 时按它摆，
+      // 这样既跟着键盘收缩，又不会横跨到 DSH 侧栏上。
+
+      const isNarrow = useMediaQuery('(max-width: 768px)')
+      const [collapsed, setCollapsed] = useState(isNarrow)
+      const [userToggled, setUserToggled] = useState(false)
+      useEffect(() => {
+        // 只有用户没手动改过时才跟随屏幕变化，避免横屏时把用户的选择冲掉
+        if (!userToggled) setCollapsed(isNarrow)
+      }, [isNarrow, userToggled])
 
       const refresh = useCallback(async () => {
         try {
@@ -1561,10 +2200,38 @@ function encodeKey(e) {
       const statusColor = s =>
         s === 'connected' ? '#0dbc79' : s === 'error' ? '#e5534b' : s === 'closed' ? '#888' : '#e5e510'
 
-      return h('div', { style: styles.page },
+      return h('div', {
+        // 高度必须跟着 visualViewport 走。
+        //
+        // iOS 软键盘弹出时：window.innerHeight 不变、父容器高度不变、
+        // 100dvh 也不一定变，只有 visualViewport.height 会变小。
+        // 不按它设高度，面板就会伸到键盘底下，最后几行永远看不到、
+        // 也滚不出来。
+        // 高度取「DSH 给的空间」和「可视视口」的较小值：
+        //   - 100% 负责填满 DSH 那一格（横屏、桌面都正确）
+        //   - visualViewport.height 负责在键盘弹出时收缩
+        // 只用 100% 键盘会遮住底部；只用视口值会盖住 DSH 的导航栏。
+        // 键盘弹出时把面板钉在可视视口里。
+        //
+        // 只设 height 不够：DSH 给的那一格在 iOS 上不会跟着键盘缩，
+        // 面板按父容器撑满后会伸到键盘底下，于是终端只占顶部一小块、
+        // 下面全是空白。改成 fixed + 可视视口坐标，位置由 visualViewport
+        // 决定，键盘怎么变都跟得上。
+        // 只设高度，不改 position。
+        // 键盘弹出时用 visualViewport.height 收缩，并扣掉 iOS 输入辅助栏
+        // 那一截（约 46px，网页读不到它，只能估）。
+        // 不要改成 fixed：脱离 flex 之后 main/termArea 的高度链会断，
+        // 终端会缩到顶部一小块、下面留一大片空白。
+        style: viewportHeight
+          ? {
+              ...styles.page,
+              height: keyboardBottom > 0 ? viewportHeight - 46 : viewportHeight,
+            }
+          : styles.page,
+      },
         // 侧栏
         h('div', { style: { ...styles.sidebar, ...(collapsed ? styles.sidebarCollapsed : {}) } },
-          h('div', { style: styles.sidebarHead },
+          h('div', { style: { ...styles.sidebarHead, ...(collapsed ? styles.sidebarHeadCollapsed : {}) } },
             collapsed
               ? null
               : h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('title')),
@@ -1577,7 +2244,7 @@ function encodeKey(e) {
               h('button', {
                 style: styles.headBtn,
                 title: collapsed ? t('expand') : t('collapse'),
-                onClick: () => setCollapsed(v => !v),
+                onClick: () => { setUserToggled(true); setCollapsed(v => !v) },
               }, collapsed ? IconExpand(16) : IconCollapse(16)))),
           collapsed
             ? h('div', { style: styles.hostListCompact },
@@ -1643,6 +2310,7 @@ function encodeKey(e) {
                     host: tabHost,
                     t,
                     store,
+                    keyboardBottom,
                     active: activeTab === tab.hostId,
                     onStatus: status => updateTabStatus(tab.hostId, status),
                   }))
@@ -1700,6 +2368,37 @@ function encodeKey(e) {
         }, 'ssh-console: close sessions on unload')
 
         // 主题切换后终端要重绘：单元格里存的是具体色值，不是 CSS 变量。
+        // 页面切后台 / 回到前台。
+        //
+        // iOS 切走约 30 秒内 WebSocket 多半还活着，回来直接接着用；
+        // 超过这个时间连接基本已死，自动重连回 password: 提示。
+        // 这是 iOS 的硬限制：页面一进后台 JS 就停止执行，没有 API 能延长。
+        ctx.effect(() => {
+          const onVisibility = () => {
+            if (document.visibilityState === 'hidden') {
+              store.markHidden()
+            } else {
+              store.resumeAll()
+            }
+          }
+          const onFocus = () => {
+            if (document.visibilityState === 'visible') store.resumeAll()
+          }
+          document.addEventListener('visibilitychange', onVisibility)
+          window.addEventListener('focus', onFocus)
+          return () => {
+            document.removeEventListener('visibilitychange', onVisibility)
+            window.removeEventListener('focus', onFocus)
+          }
+        }, 'ssh-console: resume on foreground')
+
+        // 页面即将被卸载（手机切走或关闭）：记下时间，供返回时判断。
+        ctx.effect(() => {
+          const onHide = () => store.markHidden()
+          window.addEventListener('pagehide', onHide)
+          return () => window.removeEventListener('pagehide', onHide)
+        }, 'ssh-console: mark hidden on pagehide')
+
         ctx.effect(() => {
           const observer = new MutationObserver(() => store.repaintAll())
           observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })

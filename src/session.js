@@ -71,6 +71,12 @@ export class SshSession {
       username,
       readyTimeout: readyTimeoutMs,
 
+      // 定期发 SSH 层心跳，防止中间设备把空闲连接掐掉。
+      // 手机切后台、NAT 网关超时都会让静默连接被回收，
+      // 配上心跳后至少 SSH 这一层不会先死。
+      keepaliveInterval: 15000,
+      keepaliveCountMax: 4,
+
       // 主机指纹校验：首次连接把指纹交给用户确认，之后不匹配即阻断。
       hostVerifier: keyBuffer => {
         const fingerprint = fingerprintOf(keyBuffer)

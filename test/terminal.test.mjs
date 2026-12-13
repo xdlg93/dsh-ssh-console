@@ -19,7 +19,7 @@ class El {
   remove() { this.parentNode = null }
   addEventListener() {}
   setAttribute() {}
-  getBoundingClientRect() { return { width: 1000, height: 600 } }
+  getBoundingClientRect() { return this._rect ?? { width: 1000, height: 600 } }
   get scrollHeight() { return 600 }
   get scrollTop() { return 0 }
   set scrollTop(_v) {}
@@ -150,6 +150,50 @@ test('encodes the keys a shell needs', () => {
   assert.equal(key('Tab'), '\t')
   assert.equal(key('Tab', { shiftKey: true }), '\x1b[Z')
   assert.equal(key('Escape'), '\x1b')
+})
+
+test('resizing keeps the last line and restores history', () => {
+  // 键盘弹出时终端容器变矮、收起时变高。两向都要保住内容：
+  // 变矮时多出的行进 scrollback，变高时再取回来。
+  // 只做单向的话，键盘收起后下半截是空白、命令行看着被截断。
+  const holder = new El('div')
+  const term = new LightTerminal(holder, { cols: 40, rows: 10, onInput() {} })
+  for (let i = 0; i < 8; i += 1) term.write(`LINE${i}\r\n`)
+  term.write('LAST')
+
+  const visible = () => term.screen
+    .map(row => row.map(c => c.ch).join('').trimEnd())
+    .filter(Boolean)
+
+  assert.equal(visible().at(-1), 'LAST')
+
+  // 键盘弹出：容器变矮
+  term.root._rect = { width: 400, height: 120 }
+  term.measure()
+  assert.equal(visible().at(-1), 'LAST', 'shrinking must keep the last line')
+  assert.ok(term.scrollback.length > 0, 'overflow rows go to scrollback')
+
+  // 键盘收起：容器恢复
+  term.root._rect = { width: 400, height: 300 }
+  term.measure()
+  assert.equal(visible().at(-1), 'LAST', 'growing must keep the last line')
+  assert.equal(term.scrollback.length, 0, 'history comes back from scrollback')
+})
+
+test('rows match the container so no phantom scrollbar appears', () => {
+  // 键盘弹出会把容器压得很矮。行列必须严格按容器算：
+  // 之前 rows 有 Math.max(5, ...) 的下限，容器只放得下 3 行时仍按 5 行算，
+  // 多出的 2 行把内容撑高，于是出现一条很长的滚动条和一大片空白。
+  const holder = new El('div')
+  const term = new LightTerminal(holder, { cols: 40, rows: 10, onInput() {} })
+
+  // 只放得下 3 行的高度（行高 17px，上下 padding 16px）
+  const heightFor3Rows = 3 * 17 + 16
+  term.root._rect = { width: 400, height: heightFor3Rows }
+  term.measure()
+
+  assert.equal(term.rows, 3, 'rows must follow the container, not a 5-row floor')
+  assert.equal(term.screen.length, 3, 'screen must have exactly rows lines')
 })
 
 test('a burst of writes stays fast', () => {
