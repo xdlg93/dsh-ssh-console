@@ -80,10 +80,31 @@ test('writes plain text to the first line', () => {
 test('applies SGR colours and resets them', () => {
   const term = new LightTerminal(new El('div'), { cols: 80, rows: 24, onInput() {} })
   term.write('\x1b[32mgreen\x1b[0m plain')
-  assert.equal(term.screen[0][0].style.fg, '#0dbc79')
+  // 测试环境没有 data-ds-dark-theme，走浅色板
+  assert.equal(term.screen[0][0].style.fg, '#1b7f4b')
   assert.equal(lineText(term, 0), 'green plain')
   // 重置后的字符不应继承绿色
   assert.equal(term.screen[0][6].style.fg, null)
+})
+
+test('switches palette with the dark theme flag', () => {
+  // DSH 用 body[data-ds-dark-theme] 标记深色主题
+  const attrs = new Set()
+  globalThis.document.body = {
+    hasAttribute: name => attrs.has(name),
+    setAttribute: name => attrs.add(name),
+    removeAttribute: name => attrs.delete(name),
+  }
+  const dark = new LightTerminal(new El('div'), { cols: 80, rows: 24, onInput() {} })
+  dark.write('\x1b[32mgreen')
+  assert.equal(dark.screen[0][0].style.fg, '#1b7f4b', 'light palette by default')
+
+  attrs.add('data-ds-dark-theme')
+  const darkTerm = new LightTerminal(new El('div'), { cols: 80, rows: 24, onInput() {} })
+  darkTerm.write('\x1b[32mgreen')
+  assert.equal(darkTerm.screen[0][0].style.fg, '#3fbf7f', 'dark palette when flagged')
+
+  attrs.delete('data-ds-dark-theme')
 })
 
 test('handles 256-colour sequences', () => {

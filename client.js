@@ -14,14 +14,38 @@ window.__ModuleLoader__.load({
 
     // ═══ 终端实现（内联，模块表拿不到 xterm） ═══
 // ── 颜色表 ──────────────────────────────────────────────────────────────
-const BASE_16 = [
-  '#000000', '#cd3131', '#0dbc79', '#e5e510', '#2472c8', '#bc3fbc', '#11a8cd', '#e5e5e5',
-  '#666666', '#f14c4c', '#23d18b', '#f5f543', '#3b8eea', '#d670d6', '#29b8db', '#ffffff',
+// 16 色 ANSI 调色板，分深色底与浅色底两套。
+//
+// 深色底用亮色档（终端惯例）；浅色底不能照搬——亮黄、亮白在白底上几乎
+// 看不见，所以浅色档整体压暗，保证对比度。
+const PALETTE_DARK = [
+  '#1e1e1e', '#f14c4c', '#3fbf7f', '#e0c341', '#4b8fe0', '#c678dd', '#3fbcd6', '#d8d8d8',
+  '#7a7a7a', '#ff6b6b', '#5fe08f', '#ffd93d', '#6ba8ff', '#e08ff0', '#5fd0e8', '#ffffff',
+]
+const PALETTE_LIGHT = [
+  '#1f2328', '#c62828', '#1b7f4b', '#8a6100', '#1a5fb4', '#7b3fa0', '#0b6e8c', '#3d444d',
+  '#6e7781', '#d1242f', '#1a7f37', '#9a6700', '#0969da', '#8250df', '#1b7c83', '#57606a',
 ]
 
+/** 当前主题是深色还是浅色。DSH 用 body[data-ds-dark-theme] 标记。 */
+function isDarkTheme() {
+  return document.body?.hasAttribute('data-ds-dark-theme') ?? false
+}
+
+/** 取当前主题对应的 16 色板。 */
+function palette16() {
+  return isDarkTheme() ? PALETTE_DARK : PALETTE_LIGHT
+}
+
 /** 256 色表：前 16 是 ANSI，16-231 是 6×6×6 立方，232-255 是灰阶。 */
-const PALETTE_256 = (() => {
-  const table = [...BASE_16]
+const PALETTE_256_CACHE = { dark: null, light: null }
+
+/** 256 色表按主题缓存：前 16 色随主题变，后 240 色固定。 */
+function palette256() {
+  const dark = isDarkTheme()
+  const key = dark ? 'dark' : 'light'
+  if (PALETTE_256_CACHE[key]) return PALETTE_256_CACHE[key]
+  const table = [...(dark ? PALETTE_DARK : PALETTE_LIGHT)]
   const steps = [0, 95, 135, 175, 215, 255]
   for (let r = 0; r < 6; r++) {
     for (let g = 0; g < 6; g++) {
@@ -34,8 +58,9 @@ const PALETTE_256 = (() => {
     const v = 8 + i * 10
     table.push(`rgb(${v},${v},${v})`)
   }
+  PALETTE_256_CACHE[key] = table
   return table
-})()
+}
 
 /** 默认样式。 */
 function defaultStyle() {
@@ -108,8 +133,10 @@ class LightTerminal {
       'position:relative',
       'overflow-y:auto',
       'overflow-x:hidden',
-      'background:var(--dsw-alias-bg-base, #1e1e1e)',
-      'color:var(--dsw-alias-text-l1, #d4d4d4)',
+      // 底色跟随 DSH 主题：浅色用浅底深字，深色用深底亮字。
+      // 具体值由注入的 CSS 变量决定，见 apply() 里的主题样式。
+      'background:var(--ssh-term-bg, #1e1e1e)',
+      'color:var(--ssh-term-fg, #e6e6e6)',
       'font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
       'font-size:13px',
       'line-height:1.25',
@@ -430,16 +457,16 @@ class LightTerminal {
       else if (code === 23) this.style.italic = false
       else if (code === 24) this.style.underline = false
       else if (code === 27) this.style.inverse = false
-      else if (code >= 30 && code <= 37) this.style.fg = BASE_16[code - 30]
+      else if (code >= 30 && code <= 37) this.style.fg = palette16()[code - 30]
       else if (code === 39) this.style.fg = null
-      else if (code >= 40 && code <= 47) this.style.bg = BASE_16[code - 40]
+      else if (code >= 40 && code <= 47) this.style.bg = palette16()[code - 40]
       else if (code === 49) this.style.bg = null
-      else if (code >= 90 && code <= 97) this.style.fg = BASE_16[code - 90 + 8]
-      else if (code >= 100 && code <= 107) this.style.bg = BASE_16[code - 100 + 8]
+      else if (code >= 90 && code <= 97) this.style.fg = palette16()[code - 90 + 8]
+      else if (code >= 100 && code <= 107) this.style.bg = palette16()[code - 100 + 8]
       else if (code === 38 || code === 48) {
         const target = code === 38 ? 'fg' : 'bg'
         if (args[i + 1] === 5) {
-          this.style[target] = PALETTE_256[args[i + 2]] ?? null
+          this.style[target] = palette256()[args[i + 2]] ?? null
           i += 2
         } else if (args[i + 1] === 2) {
           this.style[target] = `rgb(${args[i + 2] ?? 0},${args[i + 3] ?? 0},${args[i + 4] ?? 0})`
@@ -676,6 +703,40 @@ class LightTerminal {
     this.sink.focus({ preventScroll: true })
   }
 
+  /**
+   * 换一个容器重新挂载，保留全部屏幕内容与滚动历史。
+   *
+   * 切换 DSH 会话时 main slot 的组件会被卸载，但连接和内容不该跟着丢，
+   * 所以会话对象持有终端模型，组件重新挂载时调用它把 DOM 接回去。
+   */
+  /**
+   * 主题切换后强制重绘。
+   *
+   * 单元格里存的是具体色值（如 #1f2328），不是变量，所以换主题时
+   * 必须清掉行缓存重新画一遍，否则旧颜色会留在屏幕上。
+   */
+  repaint() {
+    this.#lineCache = []
+    this.#scrollPainted = -1
+    this.render()
+  }
+
+  reattach(container) {
+    if (this.container === container && this.root.parentNode === container) {
+      this.render()
+      return
+    }
+    this.observer?.disconnect()
+    this.root.remove()
+    this.container = container
+    this.#lineCache = []
+    this.#scrollPainted = -1
+    this.#buildDom()
+    this.#bindInput()
+    this.#bindResize()
+    this.render()
+  }
+
   dispose() {
     this.observer?.disconnect()
     this.root.remove()
@@ -696,8 +757,8 @@ function applyStyle(el, style) {
   let bg = style.bg
   if (style.inverse) {
     const t = fg
-    fg = bg ?? 'var(--dsw-alias-bg-base, #1e1e1e)'
-    bg = t ?? 'var(--dsw-alias-text-l1, #d4d4d4)'
+    fg = bg ?? 'var(--ssh-term-bg, #1e1e1e)'
+    bg = t ?? 'var(--ssh-term-fg, #e6e6e6)'
   }
   if (fg) el.style.color = fg
   if (bg) el.style.background = bg
@@ -834,10 +895,21 @@ function encodeKey(e) {
         background: 'var(--dsw-alias-bg-base)',
       },
       sidebarCollapsed: { width: 44, flex: '0 0 44px' },
+      // 行内编辑/删除按钮：和头部新建按钮同一套外框与尺寸。
       iconBtn: {
-        border: 'none', background: 'transparent', color: 'inherit',
-        cursor: 'pointer', fontSize: 13, lineHeight: 1, padding: '3px 4px',
-        borderRadius: 4, fontFamily: 'inherit',
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'transparent',
+        color: 'inherit', borderRadius: 6, cursor: 'pointer',
+        width: 30, height: 30, padding: 0, fontFamily: 'inherit',
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        fontSize: 16, lineHeight: 1,
+      },
+      // 头部按钮：图标要够大，用固定方块保证点击热区
+      headBtn: {
+        border: '1px solid var(--dsw-alias-border-l1)', background: 'transparent',
+        color: 'inherit', borderRadius: 6, cursor: 'pointer',
+        width: 30, height: 30, padding: 0, fontFamily: 'inherit',
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        fontSize: 16, lineHeight: 1,
       },
       sidebarHead: {
         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -845,6 +917,23 @@ function encodeKey(e) {
         fontSize: 13, fontWeight: 600,
       },
       hostList: { flex: 1, minHeight: 0, overflowY: 'auto', padding: 6 },
+      // 折叠态：只显示主机名首字，宽度固定 44px 不随内容变化
+      hostListCompact: {
+        flex: 1, minHeight: 0, overflowY: 'auto', padding: '6px 0',
+        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6,
+      },
+      hostAvatar: {
+        width: 32, height: 32, flex: '0 0 auto', padding: 0,
+        border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8,
+        background: 'transparent', color: 'inherit', cursor: 'pointer',
+        fontFamily: 'inherit', fontSize: 13, fontWeight: 600, lineHeight: 1,
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        textTransform: 'uppercase',
+      },
+      hostAvatarActive: {
+        background: 'var(--dsw-alias-appearance-selected-fill)',
+        borderColor: 'var(--dsw-alias-appearance-selected-border)',
+      },
       sidebarBody: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' },
       hostRow: {
         display: 'flex', alignItems: 'center', gap: 8, padding: '7px 8px',
@@ -881,8 +970,11 @@ function encodeKey(e) {
         cursor: 'pointer', fontFamily: 'inherit',
       },
       empty: {
-        flex: 1, display: 'flex', flexDirection: 'column',
-        alignItems: 'center', justifyContent: 'center', gap: 8, opacity: 0.6, fontSize: 13,
+        // 铺满整个主区再居中，否则只在内容自身高度里居中，看起来贴在顶部。
+        position: 'absolute', inset: 0,
+        display: 'flex', flexDirection: 'column',
+        alignItems: 'center', justifyContent: 'center', gap: 8,
+        opacity: 0.6, fontSize: 13, pointerEvents: 'none',
       },
       banner: {
         padding: '6px 12px', fontSize: 12,
@@ -927,6 +1019,35 @@ function encodeKey(e) {
       return body
     }
 
+    /**
+     * 折叠态显示的首字。
+     *
+     * 中文取第一个字，英文取首字母；名称以符号开头时退回到用户名，
+     * 避免整列都是同一个符号看不出区别。
+     */
+    function hostInitial(host) {
+      const source = (host.name || host.username || '?').trim()
+      const first = [...source][0] ?? '?'
+      return /^[\p{L}\p{N}]/u.test(first) ? first.toUpperCase() : first
+    }
+
+    // ── 图标 ─────────────────────────────────────────────────────────────
+    // 统一 16px、1.8 描边，尺寸和宿主侧栏图标一致；用 SVG 而不是字符，
+    // 因为 ✎ ✕ 这类字形在不同字体下大小不一，很难对齐。
+    function icon(paths, size = 16) {
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 24 24',
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+        strokeLinecap: 'round', strokeLinejoin: 'round',
+        style: { display: 'block', pointerEvents: 'none' },
+      }, paths.map((d, i) => h('path', { key: i, d })))
+    }
+    const IconPlus = size => icon(['M12 5v14', 'M5 12h14'], size)
+    const IconEdit = size => icon(['M12 20h9', 'M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z'], size)
+    const IconTrash = size => icon(['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6', 'M10 11v6', 'M14 11v6'], size)
+    const IconCollapse = size => icon(['M15 6l-6 6 6 6'], size)
+    const IconExpand = size => icon(['M9 6l6 6-6 6'], size)
+
     // ── 主机列表行（悬停显示编辑/删除） ─────────────────────────────────
     function HostRow({ host, active, t, onOpen, onEdit, onRemove }) {
       const [hover, setHover] = useState(false)
@@ -941,18 +1062,18 @@ function encodeKey(e) {
           h('div', { style: styles.hostName }, host.name),
           h('div', { style: styles.hostAddr }, `${host.username}@${host.host}:${host.port}`)),
         h('div', {
-          style: { display: 'flex', gap: 2, opacity: hover ? 1 : 0, transition: 'opacity .12s', flex: '0 0 auto' },
+          style: { display: 'flex', gap: 6, opacity: hover ? 1 : 0, transition: 'opacity .12s', flex: '0 0 auto' },
         },
           h('button', {
             style: styles.iconBtn,
             title: t('edit'),
             onClick: e => { e.stopPropagation(); onEdit() },
-          }, '✎'),
+          }, IconEdit(16)),
           h('button', {
             style: { ...styles.iconBtn, color: '#e5534b' },
             title: t('remove'),
             onClick: e => { e.stopPropagation(); onRemove() },
-          }, '✕')))
+          }, IconTrash(16))))
     }
 
     // ── 主机编辑对话框 ───────────────────────────────────────────────────
@@ -1000,64 +1121,105 @@ function encodeKey(e) {
             h('button', { style: styles.btnPrimary, onClick: submit }, t('save')))))
     }
 
-    // ── 单个终端标签 ─────────────────────────────────────────────────────
-    function TerminalTab({ host, t, active, onStatus }) {
-      const holderRef = useRef(null)
-      const termRef = useRef(null)
-      const wsRef = useRef(null)
-      const [status, setStatus] = useState('connecting')
-      const [message, setMessage] = useState('')
-      const [pending, setPending] = useState(null)  // {kind:'unknown'|'changed', fingerprint, oldFingerprint}
+    // ── 会话仓库 ─────────────────────────────────────────────────────────
+    /**
+     * 持有所有 SSH 会话，生命周期长于 React 组件。
+     *
+     * DSH 切换会话时 main slot 的组件会被卸载。如果连接放在组件里，
+     * 一离开插件页就会断开、回来要重新输密码。这里把 WebSocket 和终端
+     * 模型都放在组件之外，组件只负责把 DOM 接上去。
+     *
+     * 代价：会话会一直占着内存和一条 SSH 连接，直到用户显式关闭标签
+     * 或插件卸载。这是"不重输密码"必须付的代价，用 maxIdleMs 兜底。
+     */
+    class SessionStore {
+      constructor({ idleTimeoutMs = 30 * 60 * 1000 } = {}) {
+        this.sessions = new Map()   // hostId -> session
+        this.listeners = new Set()
+        this.idleTimeoutMs = idleTimeoutMs
+        this.idleTimer = null
+        // 打开的标签页也要放在这里：ConsolePanel 卸载再挂载时，
+        // 标签栏必须能恢复，否则会话还在但用户看不到它。
+        this.openTabs = []          // [{hostId, title}]
+        this.activeTab = null
+      }
 
-      // onStatus 每次父组件渲染都会是新函数；用 ref 存住它，
-      // 否则 connect 的依赖会跟着变，useEffect 就会反复重连。
-      const onStatusRef = useRef(onStatus)
-      onStatusRef.current = onStatus
+      setTabs(tabs, active) {
+        this.openTabs = tabs
+        this.activeTab = active
+        for (const fn of this.listeners) fn(null)
+      }
 
-      const setStatusBoth = useCallback(s => {
-        setStatus(s)
-        onStatusRef.current?.(s)
-      }, [])
+      /** 订阅状态变化，返回取消订阅函数。 */
+      subscribe(fn) {
+        this.listeners.add(fn)
+        return () => this.listeners.delete(fn)
+      }
 
-      const connect = useCallback(() => {
-        const holder = holderRef.current
-        if (!holder) return
+      #notify(hostId) {
+        for (const fn of this.listeners) fn(hostId)
+      }
 
-        termRef.current?.dispose()
-        const term = new LightTerminal(holder, {
-          cols: 120, rows: 30,
-          onInput: data => {
-            const ws = wsRef.current
-            if (!ws || ws.readyState !== WebSocket.OPEN) return
-            // 密码阶段：把字符攒起来，回车时一次性提交
-            if (termRef.current.__awaitingPassword) {
-              const buf = termRef.current.__passwordBuf ?? ''
-              if (data === '\r') {
-                termRef.current.__awaitingPassword = false
-                termRef.current.__passwordBuf = ''
-                ws.send(JSON.stringify({ type: 'password', data: buf }))
-                return
-              }
-              if (data === '\x7f' || data === '\b') {
-                termRef.current.__passwordBuf = buf.slice(0, -1)
-                return
-              }
-              if (data.length === 1 && data >= ' ') {
-                termRef.current.__passwordBuf = buf + data
-              }
-              return
-            }
-            ws.send(JSON.stringify({ type: 'input', data }))
-          },
+      get(hostId) {
+        return this.sessions.get(hostId)
+      }
+
+      has(hostId) {
+        return this.sessions.has(hostId)
+      }
+
+      /**
+       * 取一个已有会话；没有就新建。
+       * 已有会话只要没被关掉就直接复用，不再重连。
+       */
+      ensure(host, hooks) {
+        const existing = this.sessions.get(host.id)
+        if (existing && !existing.closed) {
+          existing.hooks = hooks
+          return existing
+        }
+        const session = {
+          hostId: host.id,
+          host,
+          hooks,
+          ws: null,
+          term: null,
+          status: 'connecting',
+          message: '',
+          pending: null,          // 指纹确认弹框数据
+          awaitingPassword: false,
+          passwordBuf: '',
+          closed: false,
+          lastActiveAt: Date.now(),
+        }
+        this.sessions.set(host.id, session)
+        this.#connect(session)
+        return session
+      }
+
+      #setStatus(session, status, message) {
+        session.status = status
+        if (message !== undefined) session.message = message
+        // 状态变化不算用户活动：服务端重发 need-password、心跳帧都会走到这里，
+        // 刷新了就等于永不空闲。活动只由 #onInput 记录。
+        session.hooks?.onStatus?.(status)
+        this.#notify(session.hostId)
+      }
+
+      #connect(session) {
+        const { host } = session
+        const term = new LightTerminal(document.createElement('div'), {
+          cols: 120,
+          rows: 30,
+          onInput: data => this.#onInput(session, data),
           onResize: (cols, rows) => {
-            const ws = wsRef.current
+            const { ws } = session
             if (ws && ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ type: 'resize', cols, rows }))
             }
           },
         })
-        termRef.current = term
-        term.focus()
+        session.term = term
 
         const url = new URL(`${API}/ws`, window.location.origin)
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -1067,12 +1229,14 @@ function encodeKey(e) {
 
         const ws = new WebSocket(url.toString())
         ws.binaryType = 'arraybuffer'
-        wsRef.current = ws
-        setStatusBoth('connecting')
-        setMessage('')
+        session.ws = ws
+        this.#setStatus(session, 'connecting', '')
 
         ws.onmessage = ev => {
           if (typeof ev.data !== 'string') {
+            // 注意：这里不能刷新 lastActiveAt。
+            // SSH 服务端会周期性发 keepalive，刷新了就等于永远不空闲，
+            // 空闲超时永远不触发。只认用户输入才算活动。
             term.write(new TextDecoder().decode(new Uint8Array(ev.data)))
             return
           }
@@ -1080,94 +1244,201 @@ function encodeKey(e) {
           try { msg = JSON.parse(ev.data) } catch { return }
           switch (msg.type) {
             case 'need-password':
-              term.__awaitingPassword = true
-              term.__passwordBuf = ''
-              term.focus()
+              session.awaitingPassword = true
+              session.passwordBuf = ''
+              term.focus?.()
               break
             case 'ready':
-              term.__awaitingPassword = false
-              setStatusBoth('connected')
+              session.awaitingPassword = false
+              this.#setStatus(session, 'connected')
               break
             case 'shell-opened':
-              term.focus()
+              term.focus?.()
               break
             case 'hostkey-unknown':
-              // 指纹待确认：服务器随即会发 error + close，这是预期行为，
-              // 不能让它们把指纹弹框冲掉。
-              term.__awaitingTrust = true
-              setPending({ kind: 'unknown', fingerprint: msg.fingerprint })
+              session.pending = { kind: 'unknown', fingerprint: msg.fingerprint }
+              this.#notify(host.id)
               break
             case 'hostkey-changed':
-              term.__awaitingTrust = true
-              setPending({ kind: 'changed', fingerprint: msg.newFingerprint, oldFingerprint: msg.oldFingerprint })
+              session.pending = {
+                kind: 'changed',
+                fingerprint: msg.newFingerprint,
+                oldFingerprint: msg.oldFingerprint,
+              }
+              this.#notify(host.id)
               break
             case 'error':
-              if (term.__awaitingTrust) break
-              setMessage(msg.message)
-              setStatusBoth('error')
+              if (session.pending) break
+              this.#setStatus(session, 'error', msg.message)
               break
             case 'close':
-              if (term.__awaitingTrust) break
-              setStatusBoth(s => (s === 'error' ? s : 'closed'))
+              if (session.pending) break
+              if (session.status !== 'error') this.#setStatus(session, 'closed')
               break
           }
         }
         ws.onerror = () => {
-          if (term.__awaitingTrust) return
-          setMessage('WebSocket 连接失败')
-          setStatusBoth('error')
+          if (session.pending) return
+          this.#setStatus(session, 'error', 'WebSocket 连接失败')
         }
         ws.onclose = () => {
-          if (term.__awaitingTrust) return
-          setStatusBoth(s => (s === 'error' ? s : 'closed'))
+          if (session.pending) return
+          if (session.status !== 'error') this.#setStatus(session, 'closed')
         }
-      }, [host.id, setStatusBoth])
+      }
 
-      useEffect(() => {
-        connect()
-        return () => {
-          wsRef.current?.close()
-          termRef.current?.dispose()
-          termRef.current = null
-        }
-      }, [connect])
-
-      // 标签被切回来时，隐藏期间 ResizeObserver 拿到的尺寸是 0，
-      // 这里重新量一次并把新尺寸同步给远端，否则 vim/htop 会画错。
-      useEffect(() => {
-        if (!active) return
-        const term = termRef.current
-        if (!term) return
-        // 等一帧，等 display:flex 生效后再测量
-        const id = requestAnimationFrame(() => {
-          term.measure?.()
-          term.focus()
-        })
-        return () => cancelAnimationFrame(id)
-      }, [active])
-
-      const acceptKey = async () => {
-        // 指纹确认必须走 REST：指纹校验失败时服务端已关闭这条 WebSocket，
-        // 没法再通过它发消息。
-        try {
-          await api('/known-hosts', {
-            method: 'POST',
-            body: JSON.stringify({
-              host: host.host,
-              port: host.port,
-              fingerprint: pending.fingerprint,
-            }),
-          })
-        } catch (err) {
-          setMessage(`保存指纹失败：${err.message}`)
-          setStatusBoth('error')
-          setPending(null)
+      #onInput(session, data) {
+        // 敲键盘就是活动，刷新空闲计时
+        session.lastActiveAt = Date.now()
+        const { ws } = session
+        if (!ws || ws.readyState !== WebSocket.OPEN) return
+        if (session.awaitingPassword) {
+          const buf = session.passwordBuf
+          if (data === '\r') {
+            session.awaitingPassword = false
+            session.passwordBuf = ''
+            ws.send(JSON.stringify({ type: 'password', data: buf }))
+            return
+          }
+          if (data === '\x7f' || data === '\b') {
+            session.passwordBuf = buf.slice(0, -1)
+            return
+          }
+          if (data.length === 1 && data >= ' ') session.passwordBuf = buf + data
           return
         }
-        setPending(null)
-        if (termRef.current) termRef.current.__awaitingTrust = false
-        connect()
+        ws.send(JSON.stringify({ type: 'input', data }))
       }
+
+      /** 信任指纹后重连。走 REST，因为旧连接已被服务端关闭。 */
+      async trust(session, fingerprint) {
+        await api('/known-hosts', {
+          method: 'POST',
+          body: JSON.stringify({
+            host: session.host.host,
+            port: session.host.port,
+            fingerprint,
+          }),
+        })
+        session.pending = null
+        session.closed = false
+        session.term?.dispose()
+        session.term = null
+        this.#connect(session)
+        this.#notify(session.hostId)
+      }
+
+      /** 用户主动重连（连接已断的情况下）。 */
+      reconnect(session) {
+        session.term?.dispose()
+        session.term = null
+        session.closed = false
+        session.pending = null
+        this.#connect(session)
+        this.#notify(session.hostId)
+      }
+
+      /** 关闭并移除一个会话。只有用户点关闭标签或删主机时才调用。 */
+      close(hostId) {
+        const session = this.sessions.get(hostId)
+        if (!session) return
+        session.closed = true
+        try { session.ws?.close() } catch {}
+        session.term?.dispose()
+        this.sessions.delete(hostId)
+        this.#notify(hostId)
+      }
+
+      /** 主题变了，把所有终端的行缓存清掉重绘。 */
+      repaintAll() {
+        for (const session of this.sessions.values()) session.term?.repaint()
+      }
+
+      /**
+       * 启动空闲巡检。
+       *
+       * 每分钟看一次，超过 idleTimeoutMs 没有输入也没有状态变化的会话
+       * 会被断开——SSH 连接一直挂着既占资源也留着一条可被利用的通道。
+       */
+      startIdleWatch() {
+        if (this.idleTimer || this.idleTimeoutMs <= 0) return
+        // 巡检间隔取超时的一半、最多一分钟：默认 30 分钟时每分钟查一次，
+        // 调成 1 分钟这种小值也能在半分钟内触发，不会拖到两倍超时才断。
+        const tickMs = Math.max(1000, Math.min(60_000, Math.floor(this.idleTimeoutMs / 2)))
+        this.idleTimer = setInterval(() => {
+          const now = Date.now()
+          for (const [hostId, session] of this.sessions) {
+            // 等密码的会话用同一个超时：用户连上却一直不输，连接不该永久挂着。
+            // 期间每次敲键都会刷新 lastActiveAt，正常输入不会被打断。
+            if (now - session.lastActiveAt < this.idleTimeoutMs) continue
+            session.term?.write('\r\n\x1b[2m[空闲超时，连接已断开]\x1b[0m\r\n')
+            this.close(hostId)
+          }
+        }, tickMs)
+        // Node 与浏览器的 timer 类型不同，统一按"有 unref 就 unref"处理
+        this.idleTimer?.unref?.()
+      }
+
+      stopIdleWatch() {
+        if (!this.idleTimer) return
+        clearInterval(this.idleTimer)
+        this.idleTimer = null
+      }
+
+      /** 关掉所有会话（插件卸载时）。 */
+      closeAll() {
+        for (const id of [...this.sessions.keys()]) this.close(id)
+      }
+    }
+
+    // ── 单个终端标签 ─────────────────────────────────────────────────────
+    /**
+     * 一个终端标签的视图。
+     *
+     * 它不持有连接：WebSocket 和终端模型都在 SessionStore 里。
+     * 组件挂载时把终端的 DOM 接进来，卸载时只解绑，连接继续跑。
+     */
+    function TerminalTab({ host, t, active, store, onStatus }) {
+      const holderRef = useRef(null)
+      const [session, setSession] = useState(() => store.get(host.id))
+      const [, forceRender] = useState(0)
+
+      // 订阅这个主机的状态变化
+      useEffect(() => {
+        const unsub = store.subscribe(hostId => {
+          if (hostId !== host.id) return
+          setSession(store.get(host.id))
+          forceRender(n => n + 1)
+        })
+        return unsub
+      }, [store, host.id])
+
+      // 挂载 / 切换标签时把终端 DOM 接上
+      useEffect(() => {
+        const holder = holderRef.current
+        if (!holder) return
+        const s = store.ensure(host, { onStatus })
+        setSession(s)
+        if (s.term) s.term.reattach(holder)
+        if (active) requestAnimationFrame(() => { s.term?.measure?.(); s.term?.focus?.() })
+        // 卸载时不关闭连接：这正是"切走再回来不用重输密码"的关键
+      }, [store, host.id, active])
+
+      const acceptKey = async () => {
+        if (!session?.pending) return
+        try {
+          await store.trust(session, session.pending.fingerprint)
+        } catch (err) {
+          session.pending = null
+          session.message = `保存指纹失败：${err.message}`
+          session.status = 'error'
+          forceRender(n => n + 1)
+        }
+      }
+
+      const status = session?.status ?? 'connecting'
+      const message = session?.message ?? ''
+      const pending = session?.pending ?? null
 
       return h('div', { style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' } },
         status === 'closed' || status === 'error'
@@ -1175,7 +1446,7 @@ function encodeKey(e) {
               h('span', null, status === 'error' ? `${t('error')}: ${message}` : t('disconnected')),
               h('button', {
                 style: { ...styles.btn, marginLeft: 10 },
-                onClick: connect,
+                onClick: () => store.reconnect(session),
               }, t('reconnect')))
           : null,
         h('div', { ref: holderRef, style: { flex: 1, minHeight: 0 } }),
@@ -1201,10 +1472,10 @@ function encodeKey(e) {
                   h('button', {
                     style: styles.btn,
                     onClick: () => {
-                      if (termRef.current) termRef.current.__awaitingTrust = false
-                      setPending(null)
-                      wsRef.current?.close()
-                      setStatusBoth('closed')
+                      session.pending = null
+                      session.status = 'closed'
+                      try { session.ws?.close() } catch {}
+                      forceRender(n => n + 1)
                     },
                   }, t('cancel')),
                   h('button', { style: styles.btnPrimary, onClick: acceptKey }, t('trustAccept')))))
@@ -1212,10 +1483,17 @@ function encodeKey(e) {
     }
 
     // ── 主页面 ───────────────────────────────────────────────────────────
-    function ConsolePanel({ t }) {
+    function ConsolePanel({ t, store }) {
       const [hosts, setHosts] = useState([])
-      const [tabs, setTabs] = useState([])      // [{hostId, title, status}]
-      const [activeTab, setActiveTab] = useState(null)
+      // 标签列表从 store 恢复：离开插件页再回来时，之前开着的标签要还在。
+      const [tabs, setTabs] = useState(() => store.openTabs.map(tab => {
+        const alive = store.get(tab.hostId)
+        return { ...tab, status: alive && !alive.closed ? alive.status : 'closed' }
+      }))
+      const [activeTab, setActiveTab] = useState(() => store.activeTab)
+
+      // 把标签状态写回 store，供下次挂载恢复
+      useEffect(() => { store.setTabs(tabs, activeTab) }, [store, tabs, activeTab])
       const [editing, setEditing] = useState(null) // null | {} | host
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState('')
@@ -1239,18 +1517,26 @@ function encodeKey(e) {
         setTabs(prev => {
           const existing = prev.find(tab => tab.hostId === host.id)
           if (existing) return prev
-          return [...prev, { hostId: host.id, title: `${host.username}@${host.host}`, status: 'connecting' }]
+          // 会话可能还活着（之前打开过但标签被关掉了除外），沿用它的状态
+          const alive = store.get(host.id)
+          return [...prev, {
+            hostId: host.id,
+            title: `${host.username}@${host.host}`,
+            status: alive && !alive.closed ? alive.status : 'connecting',
+          }]
         })
         setActiveTab(host.id)
-      }, [])
+      }, [store])
 
       const closeTab = useCallback(hostId => {
+        // 关闭标签 = 用户明确表示不要这个会话了，这时才真正断开 SSH。
+        store.close(hostId)
         setTabs(prev => {
           const next = prev.filter(tab => tab.hostId !== hostId)
           if (activeTab === hostId) setActiveTab(next.length ? next[next.length - 1].hostId : null)
           return next
         })
-      }, [activeTab])
+      }, [activeTab, store])
 
       const updateTabStatus = useCallback((hostId, status) => {
         setTabs(prev => prev.map(tab => (tab.hostId === hostId ? { ...tab, status } : tab)))
@@ -1284,17 +1570,26 @@ function encodeKey(e) {
               : h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('title')),
             h('div', { style: { display: 'flex', gap: 4, flex: '0 0 auto' } },
               collapsed ? null : h('button', {
-                style: styles.btn,
+                style: styles.headBtn,
                 title: t('add'),
                 onClick: () => setEditing({}),
-              }, '+'),
+              }, IconPlus(16)),
               h('button', {
-                style: styles.btn,
+                style: styles.headBtn,
                 title: collapsed ? t('expand') : t('collapse'),
                 onClick: () => setCollapsed(v => !v),
-              }, collapsed ? '»' : '«'))),
+              }, collapsed ? IconExpand(16) : IconCollapse(16)))),
           collapsed
-            ? null
+            ? h('div', { style: styles.hostListCompact },
+                hosts.map(host => h('button', {
+                  key: host.id,
+                  style: {
+                    ...styles.hostAvatar,
+                    ...(activeTab === host.id ? styles.hostAvatarActive : {}),
+                  },
+                  title: `${host.name}\n${host.username}@${host.host}:${host.port}`,
+                  onClick: () => openHost(host),
+                }, hostInitial(host))))
             : h('div', { style: styles.hostList },
                 loading
                   ? h('div', { style: { padding: 12, fontSize: 12, opacity: 0.6 } }, '…')
@@ -1347,6 +1642,7 @@ function encodeKey(e) {
                   }, h(TerminalTab, {
                     host: tabHost,
                     t,
+                    store,
                     active: activeTab === tab.hostId,
                     onStatus: status => updateTabStatus(tab.hostId, status),
                   }))
@@ -1385,10 +1681,44 @@ function encodeKey(e) {
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
+        // 会话仓库挂在插件作用域，生命周期长于任何一次组件挂载，
+        // 这样切换 DSH 会话时 SSH 连接不会被断开。
+        // 空闲超时由 Host 配置决定；读不到就用 30 分钟的默认值。
+        //
+        // SyncedConfig 只同步 Config 里标了 .volatile() 的字段，而且每个字段
+        // 是带 get() 的引用对象，不是裸值 —— 直接读属性会拿到 undefined。
+        const synced = ctx.get?.('config')?.resolveConfigByPackage?.('dsh-ssh-console')
+        const rawIdle = synced?.idleTimeoutMinutes?.get?.()
+        const idleMinutes = Number(rawIdle ?? 30)
+        const store = new SessionStore({
+          idleTimeoutMs: Number.isFinite(idleMinutes) && idleMinutes > 0 ? idleMinutes * 60_000 : 0,
+        })
+        store.startIdleWatch()
+        ctx.effect(() => () => {
+          store.stopIdleWatch()
+          store.closeAll()
+        }, 'ssh-console: close sessions on unload')
+
+        // 主题切换后终端要重绘：单元格里存的是具体色值，不是 CSS 变量。
+        ctx.effect(() => {
+          const observer = new MutationObserver(() => store.repaintAll())
+          observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] })
+          return () => observer.disconnect()
+        }, 'ssh-console: repaint on theme change')
+
         // 注入一次 blink 动画
         ctx.effect(() => {
           const style = document.createElement('style')
-          style.textContent = '@keyframes dsh-ssh-blink{0%,49%{opacity:1}50%,100%{opacity:0}}'
+          style.textContent = [
+            '@keyframes dsh-ssh-blink{0%,49%{opacity:1}50%,100%{opacity:0}}',
+            // 浅色主题：浅底深字。DSH 在 body 上打 data-ds-dark-theme 表示深色。
+            ':root{--ssh-term-bg:#fbfbfc;--ssh-term-fg:#1f2328;--ssh-term-sel:#b6d7ff}',
+            'body[data-ds-dark-theme] :root{--ssh-term-bg:#1e1e1e;--ssh-term-fg:#e6e6e6;--ssh-term-sel:#2f4a6d}',
+            // 变量挂在 body 上更可靠（:root 与 body 的继承关系在 DSH 里会变）
+            'body{--ssh-term-bg:#fbfbfc;--ssh-term-fg:#1f2328;--ssh-term-sel:#b6d7ff}',
+            'body[data-ds-dark-theme]{--ssh-term-bg:#1e1e1e;--ssh-term-fg:#e6e6e6;--ssh-term-sel:#2f4a6d}',
+            '.dsh-ssh-term ::selection{background:var(--ssh-term-sel)}',
+          ].join('\n')
           document.head.appendChild(style)
           return () => style.remove()
         }, 'ssh-console: caret style')
@@ -1406,7 +1736,7 @@ function encodeKey(e) {
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: 'dsh-ssh-console',
-          inject: () => ({ t }),
+          inject: () => ({ t, store }),
         }, ConsolePanel))
       },
     }

@@ -22,6 +22,9 @@ export const Config = z.object({
   maxPasswordAttempts: z.number().default(3),
   // 主机列表存放目录，留空表示 $DSH_HOME/dsh-ssh-console。
   dataDir: z.string().default(''),
+  // 会话空闲多久后自动断开（分钟）。0 表示不自动断开。
+  // 必须 volatile：浏览器端靠 SyncedConfig 读取，而它只同步 volatile 字段。
+  idleTimeoutMinutes: z.number().default(30).volatile(),
 })
 
 /** 解析数据目录：优先配置值，其次 $DSH_HOME，最后 ~/.dsh。 */

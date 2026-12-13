@@ -9,3 +9,5 @@
         readyTimeoutMs: 60000
         # 单次连接最多允许输错几次密码。
         maxPasswordAttempts: 3
+        # 会话空闲多久后自动断开（分钟），0 表示不断开。
+        idleTimeoutMinutes: 30
