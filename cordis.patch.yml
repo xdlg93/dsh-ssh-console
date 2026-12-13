@@ -1,0 +1,11 @@
+# dsh-ssh-console：在 DSH 里开 SSH 终端。
+# 双击主机 → 终端里出现 root@x.x.x.x's password: → 输密码 → 登录。
+# 主机列表存在 $DSH_HOME/dsh-ssh-console/hosts.json，密码永远不落盘。
+- insert:
+    - id: ssh-console
+      name: dsh-ssh-console
+      config:
+        # 连接超时（毫秒）。留足时间让用户在终端里输密码。
+        readyTimeoutMs: 60000
+        # 单次连接最多允许输错几次密码。
+        maxPasswordAttempts: 3

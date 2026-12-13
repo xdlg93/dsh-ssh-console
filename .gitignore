@@ -1,0 +1,20 @@
+# 依赖
+node_modules/
+package-lock.json
+
+# 插件运行数据（含主机列表与指纹，绝不可入库）
+.dsh-ssh-console/
+hosts.json
+known_hosts.json
+.credentials.yaml
+
+# 设计过程稿，不随插件发布
+docs/archive/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+.idea/
+.vscode/

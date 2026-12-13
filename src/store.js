@@ -1,0 +1,154 @@
+/**
+ * 主机列表与 known_hosts 的读写。
+ *
+ * 两者都放在 $DSH_HOME/dsh-ssh-console/ 下，目录 0700、文件 0600。
+ * 这里只存「地址 / 端口 / 用户名」这类非敏感字段，密码永远不进磁盘。
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+
+const HOSTS_FILE = 'hosts.json'
+const KNOWN_HOSTS_FILE = 'known_hosts.json'
+
+/** 把目录和文件权限收紧到只有当前用户可访问。 */
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  try {
+    fs.chmodSync(dir, 0o700)
+  } catch {
+    // 某些文件系统（如挂载的 vfat）不支持 chmod，忽略即可。
+  }
+}
+
+/** 读 JSON，文件不存在或内容损坏时返回 fallback，不让插件因脏数据起不来。 */
+function readJson(file, fallback) {
+  try {
+    const raw = fs.readFileSync(file, 'utf8')
+    const parsed = JSON.parse(raw)
+    return parsed ?? fallback
+  } catch {
+    return fallback
+  }
+}
+
+/** 原子写：先写临时文件再 rename，避免断电时留下半个 JSON。 */
+function writeJson(file, value) {
+  ensureDir(path.dirname(file))
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 })
+  fs.renameSync(tmp, file)
+  try {
+    fs.chmodSync(file, 0o600)
+  } catch {
+    // 同上，chmod 失败不影响可用性。
+  }
+}
+
+/** 生成一个短 id。不需要密码学强度，只要在本机不重复。 */
+export function newId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+}
+
+/**
+ * 校验并规范化一条主机记录。
+ * 只接受白名单字段，避免前端塞进任意键（例如 password）后被持久化。
+ */
+export function normalizeHost(input, existing) {
+  const host = String(input?.host ?? '').trim()
+  if (!host) throw new Error('地址不能为空')
+  if (/\s/.test(host)) throw new Error('地址不能包含空白字符')
+
+  const port = Number(input?.port ?? 22)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('端口必须是 1-65535 的整数')
+  }
+
+  const username = String(input?.username ?? '').trim()
+  if (!username) throw new Error('用户名不能为空')
+  if (/\s/.test(username)) throw new Error('用户名不能包含空白字符')
+
+  const name = String(input?.name ?? '').trim() || `${username}@${host}`
+
+  return {
+    id: existing?.id ?? newId('h'),
+    name,
+    host,
+    port,
+    username,
+    createdAt: existing?.createdAt ?? Date.now(),
+    updatedAt: Date.now(),
+  }
+}
+
+/** 主机仓库：一个文件，一份内存缓存，写入即落盘。 */
+export class HostStore {
+  #dir
+  #hostsPath
+  #knownPath
+
+  constructor(dir) {
+    this.#dir = dir
+    this.#hostsPath = path.join(dir, HOSTS_FILE)
+    this.#knownPath = path.join(dir, KNOWN_HOSTS_FILE)
+    ensureDir(dir)
+  }
+
+  get dir() {
+    return this.#dir
+  }
+
+  list() {
+    const raw = readJson(this.#hostsPath, [])
+    return Array.isArray(raw) ? raw : []
+  }
+
+  get(id) {
+    return this.list().find(h => h.id === id)
+  }
+
+  add(input) {
+    const hosts = this.list()
+    const host = normalizeHost(input)
+    if (hosts.some(h => h.host === host.host && h.port === host.port && h.username === host.username)) {
+      throw new Error('已存在相同地址、端口和用户名的主机')
+    }
+    hosts.push(host)
+    writeJson(this.#hostsPath, hosts)
+    return host
+  }
+
+  update(id, input) {
+    const hosts = this.list()
+    const index = hosts.findIndex(h => h.id === id)
+    if (index < 0) throw new Error('主机不存在')
+    const updated = normalizeHost(input, hosts[index])
+    hosts[index] = updated
+    writeJson(this.#hostsPath, hosts)
+    return updated
+  }
+
+  remove(id) {
+    const hosts = this.list()
+    const next = hosts.filter(h => h.id !== id)
+    if (next.length === hosts.length) throw new Error('主机不存在')
+    writeJson(this.#hostsPath, next)
+  }
+
+  /** known_hosts 以 "host:port" 为键，值为已信任的主机公钥指纹。 */
+  knownHosts() {
+    const raw = readJson(this.#knownPath, {})
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  }
+
+  trustHostKey(host, port, fingerprint) {
+    const map = this.knownHosts()
+    map[`${host}:${port}`] = fingerprint
+    writeJson(this.#knownPath, map)
+  }
+
+  forgetHostKey(host, port) {
+    const map = this.knownHosts()
+    delete map[`${host}:${port}`]
+    writeJson(this.#knownPath, map)
+  }
+}

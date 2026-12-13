@@ -1,0 +1,4 @@
+{
+  "title": "SSH 终端",
+  "description": "在 DSH 里直接打开 SSH 终端，支持本机、局域网与公网主机"
+}
