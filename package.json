@@ -18,7 +18,10 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "docs"
+    "docs/DETAIL.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "engines": {
     "dsh": "^0.2.3-alpha.2",
@@ -30,14 +33,30 @@
   "peerDependencies": {
     "@deepseek-ai/schemastery": ">=3.18.4 <4"
   },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --test test/*.test.mjs && node scripts/verify-index-digests.mjs",
+    "pack:release": "node scripts/pack-release.mjs",
+    "publish:index": "node scripts/publish-market-index.mjs",
+    "verify:index": "node scripts/verify-index-digests.mjs"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
+    "deepseek-harness",
     "ssh",
     "terminal",
-    "mobaxterm"
+    "remote-access"
   ],
   "license": "MIT",
+  "author": "xdlg93",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xdlg93/dsh-ssh-console.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

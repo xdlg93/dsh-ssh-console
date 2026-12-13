@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dsh-ssh-console</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    max-width: 44rem; margin: 4rem auto; padding: 0 1.25rem;
+    font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  }
+  h1 { font-size: 1.6rem; margin-bottom: .25rem; }
+  .sub { color: #6b7280; margin-top: 0; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
+  pre { background: #f4f4f5; padding: .9rem 1rem; border-radius: 6px; overflow-x: auto; }
+  @media (prefers-color-scheme: dark) { pre { background: #27272a; } }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #e4e4e7; }
+  th { font-weight: 600; }
+  .muted { color: #6b7280; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>dsh-ssh-console</h1>
+<p class="sub">在 DSH 网页里直接打开 SSH 终端，连本机、局域网主机或任何可通过 SSH 访问的服务器。密码在终端里输入，不落盘。</p>
+
+<h2>安装</h2>
+<pre>dsh plugin --profile web install dsh-ssh-console</pre>
+<p class="muted">也可以在 DSH 的插件市场里搜索 <code>dsh-ssh-console</code>。</p>
+
+<h2>为什么需要它</h2>
+<p>DSH 自带的终端是 <code>dsh-web</code> 的子进程。服务以 <code>NoNewPrivileges=true</code> 运行时，终端里任何进程都无法提权，<code>sudo</code> 会直接报错。SSH 是网络连接而不是子进程派生，不受这个标志约束——目标机按你登录的账号授权。</p>
+
+<h2>用法</h2>
+<p>侧栏点 <strong>SSH</strong>，新建主机填地址、端口、用户名（不需要填密码），点主机名打开终端，终端里会出现 <code>user@host's password:</code>，输入密码即可。</p>
+<p>首次连接会要求确认主机指纹，确认后写入 <code>known_hosts.json</code>；之后指纹不匹配会直接阻断。</p>
+
+<h2>版本</h2>
+<table>
+<tr><th>版本</th><th>说明</th></tr>
+<tr><td><a href="https://github.com/xdlg93/dsh-ssh-console/releases/tag/v0.1.0">0.1.0</a></td><td>首个版本：交互式密码登录、指纹校验、多标签、自实现终端渲染</td></tr>
+</table>
+
+<h2>数据</h2>
+<p>主机列表与已知指纹存放在 <code>$DSH_HOME/dsh-ssh-console/</code>，目录 <code>0700</code>、文件 <code>0600</code>。<strong>不含任何密码。</strong></p>
+</body>
+</html>

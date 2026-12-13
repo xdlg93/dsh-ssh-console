@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 只装运行时依赖（ssh2）；测试本身不依赖任何 npm 包。
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Syntax check
+        run: |
+          for f in index.js client.js src/*.js test/*.mjs scripts/*.mjs; do
+            node --check "$f"
+          done
+
+      - name: Unit tests
+        run: node --test test/*.test.mjs
+
+      - name: Verify index digests
+        run: node scripts/verify-index-digests.mjs
