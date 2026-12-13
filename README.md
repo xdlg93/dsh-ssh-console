@@ -71,6 +71,11 @@ $DSH_HOME/dsh-ssh-console/
 - 只支持密码登录，私钥登录尚未实现
 - 没有 SFTP 文件传输
 - 终端渲染器是自己实现的（DSH 插件模块表里拿不到 xterm），覆盖常用 ANSI 能力但非完整 VT100 实现
+- **iOS 上键盘反复弹出/收起后，终端与键盘之间可能出现空白**。桌面端不复现，
+  疑为 `visualViewport.height` 在 iOS 上更新不及时。已尝试的修法见
+  `docs/releases/v0.1.2.md` 的「已知问题」。
+- iOS 上「粘贴」按钮（`^V`）依赖 `navigator.clipboard.readText()`，
+  部分版本会静默返回空字符串。可改用系统键盘的粘贴。
 
 ## 开发
 

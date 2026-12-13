@@ -4,6 +4,63 @@ All notable changes to this plugin are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.1.2
+
+Mobile support.
+
+### Added
+
+- Narrow screens (under 768px) collapse the host list to a 44px rail that shows
+  each host's first character. Rotating the device follows the new width; a
+  manual toggle wins over that.
+- A collapsible key bar for touch devices: `^V`, arrows, `Tab`, `^C`, `^L`,
+  `Esc`. It collapses to a slim handle when the soft keyboard opens, so it no
+  longer sits under iOS's input assistant bar; tap the handle to use it.
+- Long-press selects text in the terminal, and the system copy menu works.
+  The terminal no longer blocks it.
+
+### Fixed
+
+- Soft keyboard input did nothing: the hidden input only listened for
+  `compositionend`, so ordinary keystrokes from the on-screen keyboard were
+  dropped. It now listens for `input` too, with a composing guard for IME.
+- Tapping a key bar button raised the keyboard and dropped it again in a flash.
+  Buttons called `focus()` unconditionally; they now only restore focus when
+  the input already holds it.
+- A single tap on `^C` sent the key twice: `touchstart` and `click` were both
+  bound. They are now mutually exclusive, with a short debounce as backup.
+- Shrinking the terminal (keyboard, collapsing the host list) pushed rows into
+  scrollback, but growing it never brought them back — the lower half of the
+  screen went blank and the prompt looked cut off. `#fitScreen` now handles both
+  directions.
+- The row count had a 5-row floor, so a short viewport rendered more rows than
+  fit, producing a long scrollbar and a band of empty space. Rows now follow the
+  container exactly.
+- Auto-scroll stopped working after the first output: `scrollToBottom()` changes
+  `scrollTop`, which fires `scroll`, which was read as the user scrolling up.
+  Programmatic scrolls are now flagged and ignored.
+- Sidebar header and tab bar had different heights, so their bottom borders sat
+  a few pixels apart and the divider looked broken. Both are 36px now.
+- The vertical divider is drawn by `main` so it runs the full height, including
+  the key bar row.
+- Sessions survive leaving the plugin page: the connection and terminal model
+  live outside the React tree, and the open tab list is preserved.
+- Idle disconnect counts keystrokes only. Server output and status changes used
+  to refresh the timer, so an SSH keepalive kept a forgotten session alive.
+- SSH keepalive every 15 seconds, so idle connections survive NAT timeouts.
+
+### Known issues
+
+- **On iOS, the terminal can end up with a band of empty space between itself
+  and the keyboard** after the keyboard is shown and hidden repeatedly. It does
+  not reproduce on desktop. `visualViewport.height` appears not to update
+  reliably in that sequence; the panel height is derived from it. Tried and
+  rejected: `position: fixed` (breaks the flex height chain, terminal shrinks to
+  the top), `min-height: 100%` on the pre element (makes it worse), a `100dvh`
+  cap (does not track the keyboard on iOS).
+- The `^V` button relies on `navigator.clipboard.readText()`, which some iOS
+  versions resolve with an empty string. Use the system keyboard's paste.
+
 ## 0.1.1
 
 ### Changed
