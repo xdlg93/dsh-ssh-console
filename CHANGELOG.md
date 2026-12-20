@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.1.4
+
+Host-owned SSH sessions and a correctness pass.
+
+### Added
+
+- SSH sessions now live on the Host in a SessionManager. A browser
+  WebSocket disconnect only detaches; the SSH connection stays alive for
+  `detachGraceMinutes` (default 5). Reattaching replays buffered output or
+  sends a headless-xterm snapshot, so a page reload, a backgrounded mobile
+  tab, or a switch to another DSH session no longer asks for the password
+  again.
+- Each session has an attach token. The browser stores it in
+  `sessionStorage` and uses it to reattach. Session IDs and tokens are
+  unguessable, and the token is compared with `timingSafeEqual`.
+- A Host-side headless xterm keeps the authoritative screen and scrollback,
+  so snapshots include colour, cursor position, and scrollback.
+- Config: `detachGraceMinutes`, `maxSessions`, `scrollback`, `ringMaxBytes`.
+- Host-side idle timeout and a concurrent-session cap.
+- Changed host keys require an explicit checkbox. The direct
+  `POST /known-hosts` trust endpoint was removed, so trust is bound to the
+  session that presented the key.
+- Session create, attach, detach, trust, and close are logged through the
+  DSH logger without password data.
+
+### Changed
+
+- `readyTimeoutMs` default is now 5 minutes (was 60 seconds), so a slow
+  password entry does not time out the connection.
+- The client is an attach view: it no longer buffers the password or runs
+  its own idle timer. The Host decides when a session ends.
+- A page reload restores open tabs and reattaches to the same session. A
+  stale session is replaced automatically instead of leaving a dead
+  "Disconnected" banner.
+- WebSocket transport now uses the `ws` library. Hand-written frame
+  parsing is gone.
+
+### Fixed
+
+- SSH output is decoded with `StringDecoder`, so a multi-byte UTF-8
+  character split across TCP chunks no longer renders as a replacement
+  character.
+- WebSocket and headless-screen backpressure pause the SSH stream instead
+  of growing memory without bound.
+- Resize is clamped to 1..500 columns and 1..200 rows.
+- Password paste works: the Host accumulates printable characters,
+  including multi-character paste, and submits on Enter.
+- Input typed between auth success and PTY open is buffered, not dropped.
+- The PTY is resized again when the shell opens, so `vim` and `htop` use
+  the current terminal size after a reload.
+- Removed `src/terminal.js`, a 622-line copy that no code imported.
+
+### Known issues
+
+- The client still uses the in-tree terminal renderer. The xterm.js
+  replacement, iOS keyboard layout fixes, and `^V` clipboard fixes are
+  planned for the next pass.
+
 ## 0.1.3
 
 - Accept DSH 0.3.0-rc.1: widen `engines.dsh` so the bundle loads on the 0.3 line.

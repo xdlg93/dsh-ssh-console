@@ -1,6 +1,6 @@
 {
   "name": "dsh-ssh-console",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "SSH terminals inside DSH: connect to local, LAN and internet hosts and type the password in the terminal",
   "type": "module",
   "main": "index.js",
