@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.1.5
+
+xterm.js client and a responsive terminal layout.
+
+### Added
+
+- The client terminal is now xterm.js 6 with the fit addon. Selection,
+  bracketed paste, mouse reporting, IME composition, and resize reflow come
+  from xterm instead of a hand-written renderer.
+- A build pipeline: `src/client/` is bundled by esbuild into the DSH
+  `window.__ModuleLoader__.load` format at the repository root. CI rebuilds
+  `client.js` and fails if the committed artifact differs.
+- The touch keybar moved above the terminal, so the iOS input assistant bar
+  cannot cover it. Order is `Tab`, arrows, `^V`, `^C`, `^L`, `Esc`.
+- The panel height now follows the DSH slot height and the
+  `visualViewport` overlap. The old code overwrote the page height from the
+  window viewport and left a gap or overflow on mobile.
+
+### Changed
+
+- `^V` reads the clipboard in the pointer handler and calls `term.paste()`,
+  so bracketed paste and multi-line handling stay in xterm. Special keys use
+  `term.input()`.
+- `README.md` and `docs/DETAIL.md` describe the xterm client and the build
+  command.
+
+### Fixed
+
+- The narrow intermediate width during sidebar or orientation changes no
+  longer collapses the Host PTY to a handful of columns. Fit is debounced
+  and skipped below 160px or 20 columns.
+
+### Known issues
+
+- Real iOS soft-keyboard and clipboard-permission behavior still needs a
+  device check. The layout and keybar changes are covered on desktop and in
+  a 390x844 viewport, not on iOS hardware.
+- The `^V` fallback hint appears when the browser refuses clipboard access.
+
 ## 0.1.4
 
 Host-owned SSH sessions and a correctness pass.
