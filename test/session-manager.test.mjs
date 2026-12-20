@@ -353,3 +353,14 @@ test('pauses the SSH stream while the websocket is backed up', async () => {
   manager.close(created.sessionId, 'test')
   manager.dispose()
 })
+
+test('rejects trust when the session is not waiting for a host key', () => {
+  const { manager } = makeManager()
+  const created = manager.create({ host, cols: 80, rows: 24 })
+  assert.throws(
+    () => manager.trust(created.sessionId, 'SHA256:new', false),
+    err => err.status === 409 && err.code === 'NOT_WAITING_HOSTKEY',
+  )
+  manager.close(created.sessionId, 'test')
+  manager.dispose()
+})

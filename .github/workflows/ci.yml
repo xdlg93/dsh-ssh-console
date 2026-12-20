@@ -16,13 +16,18 @@ jobs:
         with:
           node-version: 22
 
-      # 只装运行时依赖（ssh2）；测试本身不依赖任何 npm 包。
       - name: Install
         run: npm install --no-audit --no-fund
 
+      - name: Build client
+        run: npm run build
+
+      - name: Verify client bundle is current
+        run: git diff --exit-code client.js
+
       - name: Syntax check
         run: |
-          for f in index.js client.js src/*.js test/*.mjs scripts/*.mjs; do
+          for f in index.js client.js src/*.js src/client/*.js test/*.mjs scripts/*.mjs; do
             node --check "$f"
           done
 

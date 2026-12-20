@@ -32,7 +32,7 @@ SSH 不受这个限制——它是**网络连接**，不是子进程派生。目
 - 会话由 Host 持有，浏览器断开只 detach；默认保留 5 分钟
 - 空闲 30 分钟自动断开，只把按键算作活动
 - 终端配色跟随 DSH 明暗主题
-- 终端支持颜色、`vim`、`htop`、中文、复制粘贴
+- 终端基于 xterm.js 6，支持颜色、`vim`、`htop`、中文、选中复制、bracketed paste 和鼠标
 - 主机列表可收起，悬停可编辑/删除
 
 ## 安装
@@ -75,16 +75,20 @@ $DSH_HOME/dsh-ssh-console/
 
 - 只支持密码登录，私钥登录尚未实现
 - 没有 SFTP 文件传输
-- 终端渲染器是自己实现的（DSH 插件模块表里拿不到 xterm），覆盖常用 ANSI 能力但非完整 VT100 实现
-- **iOS 上键盘反复弹出/收起后，终端与键盘之间可能出现空白**。桌面端不复现，
-  疑为 `visualViewport.height` 在 iOS 上更新不及时。已尝试的修法见
-  `docs/releases/v0.1.2.md` 的「已知问题」。
-- iOS 上「粘贴」按钮（`^V`）依赖 `navigator.clipboard.readText()`，
-  部分版本会静默返回空字符串。可改用系统键盘的粘贴。
+- iOS 软键盘的布局仍建议实机确认；快捷键条已移到终端上方，`^V` 使用 xterm 的 paste
+- `^V` 依赖浏览器剪贴板权限；被拒绝时会在快捷键条下方提示改用系统粘贴
 
 ## 开发
 
+前端源码在 `src/client/`，根目录的 `client.js` 是构建产物。
+
 ```bash
+# 构建 client.js
+npm run build
+
+# 单元测试（Host + 构建）
+npm test
+
 # 起一个独立测试服务器（不依赖 DSH）
 node test/dev-server.mjs
 
