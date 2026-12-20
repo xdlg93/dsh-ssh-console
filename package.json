@@ -28,7 +28,10 @@
     "node": ">=22"
   },
   "dependencies": {
-    "ssh2": "^1.17.0"
+    "@xterm/addon-serialize": "^0.14.0",
+    "@xterm/headless": "^6.0.0",
+    "ssh2": "^1.17.0",
+    "ws": "^8.23.4"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": ">=3.18.4 <4"

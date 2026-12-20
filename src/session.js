@@ -1,13 +1,13 @@
 /**
- * 一个 SSH 会话 = 一次连接 + 一个 PTY。
+ * 一个 SSH 连接 = 一次 ssh2 Client + 一个 PTY。
  *
- * 交互模型和 MobaXterm 一致：
- *   连接后终端里直接出现 `user@host's password:`，用户输入后回车提交。
- *   输错就再问一次，最多 maxPasswordAttempts 次。
+ * 这个类只负责 SSH 协议和认证，不碰 WebSocket，也不决定会话什么时候死。
+ * 连接、认证、输出都通过事件交给 SessionManager。
  *
- * 密码只在这个对象的内存里短暂存在，认证完成立即丢弃，不写盘、不进日志。
+ * 密码只在这里短暂停留到认证完成，不写盘、不进日志。
  */
 import crypto from 'node:crypto'
+import { StringDecoder } from 'node:string_decoder'
 import { Client } from 'ssh2'
 
 /** 计算服务器公钥的 SHA256 指纹，格式与 OpenSSH 一致。 */
@@ -15,15 +15,22 @@ export function fingerprintOf(keyBuffer) {
   return 'SHA256:' + crypto.createHash('sha256').update(keyBuffer).digest('base64').replace(/=+$/, '')
 }
 
+/** known_hosts 的键。P1 继续用 host:port；IPv6 的歧义留到后续处理。 */
+export function knownHostKey(host, port) {
+  return `${host}:${port}`
+}
+
 /**
- * 一个会话的生命周期。
+ * 一个 SSH 连接的生命周期。
  *
- * 事件通过 `emit` 回调向上抛出，由 WebSocket 层翻译成帧：
- *   output    终端输出（含密码提示）
- *   ready     登录成功
- *   error     致命错误
- *   close     连接结束
- *   need-password  需要用户输入密码
+ * 事件：
+ *   output       终端输出（已用 StringDecoder 解码）
+ *   auth         需要密码，附带剩余尝试次数
+ *   hostkey      主机密钥未知或变更
+ *   ready        认证成功
+ *   shell-opened PTY 已打开
+ *   error        SSH 错误
+ *   close        连接结束
  */
 export class SshSession {
   #conn
@@ -31,15 +38,19 @@ export class SshSession {
   #pendingPassword
   #attempts = 0
   #closed = false
+  #hostkeyRejected = false
+  #closeReason
   #emit
   #opts
+  #stdoutDecoder = new StringDecoder('utf8')
+  #stderrDecoder = new StringDecoder('utf8')
+  #pendingInput = ''
 
   constructor(opts) {
     this.#opts = opts
     this.#emit = opts.emit
   }
 
-  /** 会话是否已结束。 */
   get closed() {
     return this.#closed
   }
@@ -49,93 +60,107 @@ export class SshSession {
     const { host, port, username, knownHosts, readyTimeoutMs, maxPasswordAttempts } = this.#opts
     const conn = new Client()
     this.#conn = conn
-    const trusted = knownHosts[`${host}:${port}`]
+    const trusted = knownHosts?.[knownHostKey(host, port)]
 
     conn.on('ready', () => {
+      if (this.#closed) return
       this.#emit({ type: 'ready' })
       this.openShell()
     })
 
     conn.on('error', err => {
-      // 用户主动断开时 ssh2 也会抛 "Client closed"，不必当成错误展示。
       if (this.#closed) return
-      this.#emit({ type: 'error', message: humanizeError(err) })
-      this.finish()
+      // hostVerifier 拒绝后 ssh2 也会走 error。这不是致命错误，
+      // 会话要留在 hostkey 状态，等用户确认指纹后重连。
+      if (this.#hostkeyRejected) {
+        this.finish('hostkey')
+        return
+      }
+      this.#emit({ type: 'error', message: humanizeError(err), fatal: true })
+      this.finish('error')
     })
 
-    conn.on('close', () => this.finish())
-
-    conn.connect({
-      host,
-      port,
-      username,
-      readyTimeout: readyTimeoutMs,
-
-      // 定期发 SSH 层心跳，防止中间设备把空闲连接掐掉。
-      // 手机切后台、NAT 网关超时都会让静默连接被回收，
-      // 配上心跳后至少 SSH 这一层不会先死。
-      keepaliveInterval: 15000,
-      keepaliveCountMax: 4,
-
-      // 主机指纹校验：首次连接把指纹交给用户确认，之后不匹配即阻断。
-      hostVerifier: keyBuffer => {
-        const fingerprint = fingerprintOf(keyBuffer)
-        if (!trusted) {
-          this.#emit({ type: 'hostkey-unknown', fingerprint })
-          return false
-        }
-        if (trusted !== fingerprint) {
-          this.#emit({ type: 'hostkey-changed', oldFingerprint: trusted, newFingerprint: fingerprint })
-          return false
-        }
-        return true
-      },
-
-      // 交互式认证：先问密码，拿到再提交。
-      authHandler: (methodsLeft, partialSuccess, next) => {
-        if (partialSuccess) {
-          next(false)
-          return
-        }
-        if (this.#attempts >= maxPasswordAttempts) {
-          this.#emit({
-            type: 'output',
-            data: `\r\n\x1b[31m密码错误次数过多，连接已断开。\x1b[0m\r\n`,
-          })
-          next(false)
-          return
-        }
-        this.#attempts++
-        this.#askPassword(next)
-      },
+    conn.on('close', () => {
+      if (!this.#closed) this.finish(this.#closeReason ?? 'closed')
     })
+
+    try {
+      conn.connect({
+        host,
+        port,
+        username,
+        readyTimeout: readyTimeoutMs,
+
+        // 定期发 SSH 心跳，减少 NAT 和中间设备回收空闲连接。
+        keepaliveInterval: 15000,
+        keepaliveCountMax: 4,
+
+        // 主机指纹校验：首次连接把指纹交给用户确认，之后不匹配即阻断。
+        hostVerifier: keyBuffer => {
+          const fingerprint = fingerprintOf(keyBuffer)
+          if (!trusted) {
+            this.#hostkeyRejected = true
+            this.#closeReason = 'hostkey'
+            this.#emit({ type: 'hostkey', fingerprint })
+            return false
+          }
+          if (trusted !== fingerprint) {
+            this.#hostkeyRejected = true
+            this.#closeReason = 'hostkey'
+            this.#emit({ type: 'hostkey', fingerprint, changedFrom: trusted })
+            return false
+          }
+          return true
+        },
+
+        // 交互式认证：先问密码，拿到再提交。
+        authHandler: (methodsLeft, partialSuccess, next) => {
+          if (partialSuccess) {
+            next(false)
+            return
+          }
+          if (this.#attempts >= maxPasswordAttempts) {
+            this.#emit({
+              type: 'error',
+              message: '密码错误次数过多，连接已断开。',
+              fatal: true,
+            })
+            this.#closeReason = 'auth-failed'
+            next(false)
+            return
+          }
+          const attemptsLeft = maxPasswordAttempts - this.#attempts
+          this.#attempts++
+          this.#askPassword(next, attemptsLeft)
+        },
+      })
+    } catch (err) {
+      this.#emit({ type: 'error', message: humanizeError(err), fatal: true })
+      this.finish('error')
+    }
   }
 
   /**
-   * 把密码提示当作普通终端输出发出去，然后挂起等待用户输入。
+   * 把密码提示写进终端输出，然后挂起等待用户输入。
    *
-   * 这里不 await：ssh2 的 authHandler 是同步回调，真正的提交发生在
-   * 用户调用 submitPassword() 时。
+   * ssh2 的 authHandler 是同步回调，真正的提交发生在 submitPassword()。
    */
-  #askPassword(next) {
+  #askPassword(next, attemptsLeft) {
     const { username, host } = this.#opts
-    const prompt = `\r\n${username}@${host}'s password: `
-    this.#emit({ type: 'output', data: prompt })
+    this.#emit({ type: 'output', data: `\r\n${username}@${host}'s password: ` })
     this.#pendingPassword = next
-    this.#emit({ type: 'need-password' })
+    this.#emit({ type: 'auth', attemptsLeft })
   }
 
   /**
-   * 用户提交密码。由 WebSocket 层在收到回车时调用。
-   * @returns 是否真的消费了这次输入（没有等待中的密码时返回 false）。
+   * 提交密码。密码只在参数和 next 回调之间停留，提交后立刻断开引用。
+   * @returns 是否真的消费了这次输入。
    */
   submitPassword(password) {
     const next = this.#pendingPassword
     if (!next) return false
     this.#pendingPassword = undefined
-    // 密码用回显关闭的终端行为：不往输出里写任何东西。
     next({ type: 'password', username: this.#opts.username, password })
-    // 提交后立刻断开对密码字符串的引用，交给 GC。
     password = undefined
     return true
   }
@@ -144,33 +169,92 @@ export class SshSession {
   openShell() {
     const { cols = 120, rows = 30, term = 'xterm-256color' } = this.#opts
     this.#conn.shell({ term, cols, rows }, (err, stream) => {
+      if (this.#closed) return
       if (err) {
-        this.#emit({ type: 'error', message: `无法打开终端：${err.message}` })
-        this.finish()
+        this.#emit({ type: 'error', message: `无法打开终端：${err.message}`, fatal: true })
+        this.finish('shell-error')
         return
       }
       this.#stream = stream
+      if (this.#pendingInput) {
+        try {
+          this.#stream.write(this.#pendingInput)
+        } catch {
+          // 流刚打开就失败时，下一次事件会收尾。
+        }
+        this.#pendingInput = ''
+      }
       this.#emit({ type: 'shell-opened' })
 
-      stream.on('data', chunk => this.#emit({ type: 'output', data: chunk.toString('utf8') }))
-      stream.stderr.on('data', chunk => this.#emit({ type: 'output', data: chunk.toString('utf8') }))
-      stream.on('close', () => this.finish())
+      stream.on('data', chunk => {
+        const text = this.#stdoutDecoder.write(chunk)
+        if (text) this.#emit({ type: 'output', data: text })
+      })
+      stream.stderr.on('data', chunk => {
+        const text = this.#stderrDecoder.write(chunk)
+        if (text) this.#emit({ type: 'output', data: text })
+      })
+      stream.on('error', streamError => {
+        if (this.#closed) return
+        this.#emit({ type: 'error', message: streamError.message, fatal: true })
+        this.finish('stream-error')
+      })
+      stream.on('close', () => {
+        const tail = this.#stdoutDecoder.end()
+        if (tail) this.#emit({ type: 'output', data: tail })
+        const errTail = this.#stderrDecoder.end()
+        if (errTail) this.#emit({ type: 'output', data: errTail })
+        this.finish('shell-closed')
+      })
     })
   }
 
   /** 把终端输入转发给远端 shell。 */
   write(data) {
-    if (this.#stream) this.#stream.write(data)
+    if (this.#closed) return
+    if (!this.#stream) {
+      // 认证刚成功、PTY 还没打开时用户可能已经敲键，先攒着。
+      this.#pendingInput = (this.#pendingInput + String(data ?? '')).slice(-64 * 1024)
+      return
+    }
+    try {
+      this.#stream.write(data)
+    } catch {
+      // 流可能刚关闭，下一次事件会收尾。
+    }
   }
 
   /** 窗口大小变化时同步给远端，否则 vim/htop 会画错。 */
   resize(cols, rows) {
-    if (this.#stream) this.#stream.setWindow(rows, cols, 0, 0)
+    if (!this.#stream) return
+    try {
+      this.#stream.setWindow(rows, cols, 0, 0)
+    } catch {
+      // 同上。
+    }
+  }
+
+  /** 背压：暂停/恢复 SSH 通道。 */
+  pause() {
+    try {
+      this.#stream?.pause()
+    } catch {
+      // 忽略已关闭的流。
+    }
+  }
+
+  resume() {
+    try {
+      this.#stream?.resume()
+    } catch {
+      // 忽略已关闭的流。
+    }
   }
 
   /** 主动断开。幂等。 */
   close() {
     if (this.#closed) return
+    this.#closeReason = 'closed-by-user'
     try {
       this.#stream?.close()
     } catch {
@@ -181,16 +265,17 @@ export class SshSession {
     } catch {
       // 同上。
     }
-    this.finish()
+    this.finish('closed-by-user')
   }
 
   /** 收尾：只触发一次 close 事件。 */
-  finish() {
+  finish(reason = 'closed') {
     if (this.#closed) return
     this.#closed = true
     this.#pendingPassword = undefined
+    this.#pendingInput = ''
     this.#stream = undefined
-    this.#emit({ type: 'close' })
+    this.#emit({ type: 'close', reason })
   }
 }
 

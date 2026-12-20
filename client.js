@@ -797,8 +797,10 @@ class LightTerminal {
     const scrollLines = this.alternate === null ? this.scrollback : []
     const total = scrollLines.length + this.screen.length
 
-    // 行数变了（例如 scrollback 增长或窗口缩放）才重建容器结构
-    if (this.pre.childElementCount !== total) {
+    // 行数变了（例如 scrollback 增长、窗口缩放、reset 清空缓存）才重建容器结构。
+    // 只比 childElementCount 不够：reset/repaint 会清空 lineCache 但行数不变，
+    // 那样下面的 entry 会是 undefined。
+    if (this.#lineCache.length !== total || this.pre.childElementCount !== total) {
       const frag = document.createDocumentFragment()
       this.#lineCache = []
       this.#scrollPainted = -1
@@ -903,6 +905,19 @@ class LightTerminal {
    * 必须清掉行缓存重新画一遍，否则旧颜色会留在屏幕上。
    */
   repaint() {
+    this.#lineCache = []
+    this.#scrollPainted = -1
+    this.render()
+  }
+
+  /** 清空屏幕和 scrollback，用于 Host 发来的 snapshot。 */
+  reset() {
+    this.#reset()
+    this.parserState = 'text'
+    this.csiBuffer = ''
+    this.wrapPending = false
+    this.savedCursor = { x: 0, y: 0 }
+    this.followOutput = true
     this.#lineCache = []
     this.#scrollPainted = -1
     this.render()
@@ -1028,6 +1043,7 @@ function encodeKey(e) {
       trustAccept: '信任并继续',
       trustChangedTitle: '主机指纹已变化',
       trustChangedBody: '这可能意味着服务器被重装，也可能是有人在冒充它。',
+      trustConfirm: '我已核实，这是预期的密钥变更',
       forgetHost: '忘记指纹',
       error: '出错了',
     }
@@ -1065,6 +1081,7 @@ function encodeKey(e) {
       trustAccept: 'Trust and continue',
       trustChangedTitle: 'Host key changed',
       trustChangedBody: 'The server may have been reinstalled, or someone may be impersonating it.',
+      trustConfirm: 'I verified this key change',
       forgetHost: 'Forget key',
       error: 'Error',
     }
@@ -1629,42 +1646,83 @@ function encodeKey(e) {
 
     // ── 会话仓库 ─────────────────────────────────────────────────────────
     /**
-     * 持有所有 SSH 会话，生命周期长于 React 组件。
+     * 浏览器侧的会话视图。
      *
-     * DSH 切换会话时 main slot 的组件会被卸载。如果连接放在组件里，
-     * 一离开插件页就会断开、回来要重新输密码。这里把 WebSocket 和终端
-     * 模型都放在组件之外，组件只负责把 DOM 接上去。
+     * SSH 连接和权威屏幕在 Host 的 SessionManager 里。这里只保存
+     * sessionId、attachToken 和终端模型；WebSocket 断了就重新 attach。
+     */
+    const SESSION_STORAGE_KEY = 'dsh-ssh-console.sessions'
+
+    /**
+     * 会话 attach 管理器。
      *
-     * 代价：会话会一直占着内存和一条 SSH 连接，直到用户显式关闭标签
-     * 或插件卸载。这是"不重输密码"必须付的代价，用 maxIdleMs 兜底。
+     * SSH 会话在 Host 上，浏览器只负责把 WebSocket 接上去。切换 DSH 会话、
+     * 切后台、刷新页面时，连接可以断，但 sessionId 和 attachToken 还在，
+     * 回来重新 attach 即可，不需要重新输密码。
      */
     class SessionStore {
-      constructor({ idleTimeoutMs = 30 * 60 * 1000 } = {}) {
+      constructor() {
         this.sessions = new Map()   // hostId -> session
         this.listeners = new Set()
-        this.idleTimeoutMs = idleTimeoutMs
-        this.idleTimer = null
-        // 页面被切走的时间点，用来判断"秒恢复"是否值得自动重连
-        this.hiddenAt = 0
-        // 打开的标签页也要放在这里：ConsolePanel 卸载再挂载时，
-        // 标签栏必须能恢复，否则会话还在但用户看不到它。
-        this.openTabs = []          // [{hostId, title}]
+        this.openTabs = []
         this.activeTab = null
+        this.restored = new Map()
+        this.#restore()
+      }
+
+      #restore() {
+        try {
+          const raw = globalThis.sessionStorage?.getItem(SESSION_STORAGE_KEY)
+          if (!raw) return
+          const data = JSON.parse(raw)
+          if (Array.isArray(data?.sessions)) {
+            for (const item of data.sessions) {
+              if (item?.hostId && item?.sessionId && item?.attachToken) {
+                this.restored.set(item.hostId, item)
+              }
+            }
+          }
+          if (Array.isArray(data?.tabs)) this.openTabs = data.tabs
+          this.activeTab = data?.active ?? null
+        } catch {
+          // sessionStorage 在隐私模式下可能不可用。
+        }
+      }
+
+      #persist() {
+        try {
+          const sessions = [...this.sessions.values()]
+            .filter(session => session.sessionId && session.attachToken)
+            .map(session => ({
+              hostId: session.hostId,
+              sessionId: session.sessionId,
+              attachToken: session.attachToken,
+            }))
+          globalThis.sessionStorage?.setItem(SESSION_STORAGE_KEY, JSON.stringify({
+            sessions,
+            tabs: this.openTabs,
+            active: this.activeTab,
+          }))
+        } catch {
+          // 存不下就算了，内存里的会话仍然可用。
+        }
       }
 
       setTabs(tabs, active) {
         this.openTabs = tabs
         this.activeTab = active
+        this.#persist()
         for (const fn of this.listeners) fn(null)
       }
 
-      /** 订阅状态变化，返回取消订阅函数。 */
       subscribe(fn) {
         this.listeners.add(fn)
         return () => this.listeners.delete(fn)
       }
 
       #notify(hostId) {
+        const session = hostId ? this.sessions.get(hostId) : null
+        session?.hooks?.onStatus?.(session.status)
         for (const fn of this.listeners) fn(hostId)
       }
 
@@ -1677,283 +1735,348 @@ function encodeKey(e) {
       }
 
       /**
-       * 取一个已有会话；没有就新建。
-       * 已有会话只要没被关掉就直接复用，不再重连。
+       * 取一个会话对象。已有 sessionId 就 attach；没有就创建新会话。
+       * 组件挂载时调用，返回的对象立即有 term，可以 reattach DOM。
        */
       ensure(host, hooks) {
         const existing = this.sessions.get(host.id)
-        if (existing && !existing.closed) {
+        if (existing) {
           existing.hooks = hooks
+          if (!existing.ws && existing.sessionId && !existing.creating) this.#attach(existing)
           return existing
         }
+
+        const restored = this.restored.get(host.id)
+        const session = this.#newSession(host, hooks)
+        this.sessions.set(host.id, session)
+
+        if (restored) {
+          session.sessionId = restored.sessionId
+          session.attachToken = restored.attachToken
+          session.status = 'detached'
+          this.restored.delete(host.id)
+          this.#attach(session)
+        } else {
+          this.#create(session)
+        }
+        return session
+      }
+
+      #newSession(host, hooks) {
         const session = {
           hostId: host.id,
           host,
           hooks,
           ws: null,
           term: null,
+          sessionId: null,
+          attachToken: null,
+          lastSeq: null,
           status: 'connecting',
           message: '',
-          pending: null,          // 指纹确认弹框数据
-          awaitingPassword: false,
-          passwordBuf: '',
+          pending: null,
           closed: false,
-          lastActiveAt: Date.now(),
+          creating: false,
+          autoCreateTried: false,
         }
-        this.sessions.set(host.id, session)
-        this.#connect(session)
+        session.term = new LightTerminal(document.createElement('div'), {
+          cols: 120,
+          rows: 30,
+          onInput: data => this.input(host.id, data),
+          onResize: (cols, rows) => this.resize(host.id, cols, rows),
+        })
         return session
       }
 
-      #setStatus(session, status, message) {
-        session.status = status
-        if (message !== undefined) session.message = message
-        // 状态变化不算用户活动：服务端重发 need-password、心跳帧都会走到这里，
-        // 刷新了就等于永不空闲。活动只由 #onInput 记录。
-        session.hooks?.onStatus?.(status)
-        this.#notify(session.hostId)
+      async #create(session) {
+        if (session.creating || session.closed) return
+        session.creating = true
+        try {
+          const result = await api('/sessions', {
+            method: 'POST',
+            body: JSON.stringify({
+              hostId: session.host.id,
+              cols: session.term.cols,
+              rows: session.term.rows,
+            }),
+          })
+          if (session.closed) {
+            try { await api(`/sessions/${encodeURIComponent(result.sessionId)}`, { method: 'DELETE' }) } catch {}
+            return
+          }
+          session.sessionId = result.sessionId
+          session.attachToken = result.attachToken
+          session.status = result.state === 'ready' ? 'connected' : 'connecting'
+          session.closed = false
+          this.#persist()
+          this.#notify(session.hostId)
+          this.#attach(session)
+        } catch (err) {
+          session.status = 'error'
+          session.message = err.message
+          this.#notify(session.hostId)
+        } finally {
+          session.creating = false
+        }
       }
 
-      #connect(session) {
-        const { host } = session
-        // 重连时复用已有终端：屏幕内容和 scrollback 都还在，
-        // 用户能看到断开前的输出，而不是对着空屏重来。
-        const term = session.term ?? new LightTerminal(document.createElement('div'), {
-          cols: 120,
-          rows: 30,
-          onInput: data => this.#onInput(session, data),
-          onResize: (cols, rows) => {
-            const { ws } = session
-            if (ws && ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ type: 'resize', cols, rows }))
-            }
-          },
-        })
-        session.term = term
+      #attach(session) {
+        if (!session.sessionId || !session.attachToken || session.closed) return
+        if (session.ws && (session.ws.readyState === WebSocket.OPEN || session.ws.readyState === WebSocket.CONNECTING)) {
+          return
+        }
+        if (session.ws) {
+          try { session.ws.close() } catch {}
+          session.ws = null
+        }
 
         const url = new URL(`${API}/ws`, window.location.origin)
         url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-        url.searchParams.set('host', host.id)
-        url.searchParams.set('cols', String(term.cols))
-        url.searchParams.set('rows', String(term.rows))
-
         const ws = new WebSocket(url.toString())
         ws.binaryType = 'arraybuffer'
         session.ws = ws
-        this.#setStatus(session, 'connecting', '')
+        session.status = 'connecting'
+        this.#notify(session.hostId)
+
+        ws.onopen = () => {
+          if (session.ws !== ws) return
+          ws.send(JSON.stringify({
+            type: 'attach',
+            sessionId: session.sessionId,
+            token: session.attachToken,
+            cols: session.term.cols,
+            rows: session.term.rows,
+            lastSeq: session.lastSeq,
+          }))
+        }
 
         ws.onmessage = ev => {
+          if (session.ws !== ws) return
           if (typeof ev.data !== 'string') {
-            // 注意：这里不能刷新 lastActiveAt。
-            // SSH 服务端会周期性发 keepalive，刷新了就等于永远不空闲，
-            // 空闲超时永远不触发。只认用户输入才算活动。
-            term.write(new TextDecoder().decode(new Uint8Array(ev.data)))
+            this.#onBinary(session, ev.data)
             return
           }
           let msg
           try { msg = JSON.parse(ev.data) } catch { return }
-          switch (msg.type) {
-            case 'need-password':
-              session.awaitingPassword = true
-              session.passwordBuf = ''
-              term.focus?.()
-              break
-            case 'ready':
-              session.awaitingPassword = false
-              this.#setStatus(session, 'connected')
-              break
-            case 'shell-opened':
-              term.focus?.()
-              break
-            case 'hostkey-unknown':
-              session.pending = { kind: 'unknown', fingerprint: msg.fingerprint }
-              this.#notify(host.id)
-              break
-            case 'hostkey-changed':
-              session.pending = {
-                kind: 'changed',
-                fingerprint: msg.newFingerprint,
-                oldFingerprint: msg.oldFingerprint,
-              }
-              this.#notify(host.id)
-              break
-            case 'error':
-              if (session.pending) break
-              this.#setStatus(session, 'error', msg.message)
-              break
-            case 'close':
-              if (session.pending) break
-              if (session.status !== 'error') this.#setStatus(session, 'closed')
-              break
+          this.#onMessage(session, msg)
+        }
+
+        ws.onerror = () => {
+          if (session.ws !== ws) return
+          if (session.status !== 'closed' && session.status !== 'error') {
+            session.status = 'detached'
+            this.#notify(session.hostId)
           }
         }
-        ws.onerror = () => {
-          if (session.pending) return
-          this.#setStatus(session, 'error', 'WebSocket 连接失败')
-        }
+
         ws.onclose = () => {
-          if (session.pending) return
-          if (session.status !== 'error') this.#setStatus(session, 'closed')
+          if (session.ws !== ws) return
+          session.ws = null
+          if (session.status !== 'closed' && session.status !== 'error') {
+            session.status = 'detached'
+            this.#notify(session.hostId)
+          }
         }
       }
 
-      #onInput(session, data) {
-        // 敲键盘就是活动，刷新空闲计时
-        session.lastActiveAt = Date.now()
-        const { ws } = session
-        if (!ws || ws.readyState !== WebSocket.OPEN) return
-        if (session.awaitingPassword) {
-          const buf = session.passwordBuf
-          if (data === '\r') {
-            session.awaitingPassword = false
-            session.passwordBuf = ''
-            ws.send(JSON.stringify({ type: 'password', data: buf }))
-            return
+      #onBinary(session, data) {
+        if (!(data instanceof ArrayBuffer) || data.byteLength < 4) return
+        const bytes = new Uint8Array(data)
+        const seq = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0)
+        if (session.lastSeq !== null && seq <= session.lastSeq) return
+        session.lastSeq = seq
+        session.term?.write(new TextDecoder().decode(bytes.subarray(4)))
+      }
+
+      #onMessage(session, msg) {
+        switch (msg?.type) {
+          case 'attached':
+            session.autoCreateTried = false
+            session.status = msg.state === 'ready' ? 'connected' : (msg.state || 'connecting')
+            this.#notify(session.hostId)
+            break
+
+          case 'snapshot':
+            session.term?.reset()
+            session.term?.write(String(msg.data ?? ''))
+            if (Number.isInteger(msg.seq)) session.lastSeq = msg.seq
+            this.#notify(session.hostId)
+            break
+
+          case 'hostkey':
+            session.pending = {
+              kind: msg.changedFrom ? 'changed' : 'unknown',
+              fingerprint: msg.fingerprint,
+              changedFrom: msg.changedFrom,
+            }
+            session.status = 'hostkey'
+            this.#notify(session.hostId)
+            break
+
+          case 'auth':
+            session.pending = null
+            session.status = 'auth'
+            session.term?.focus?.()
+            this.#notify(session.hostId)
+            break
+
+          case 'ready':
+            session.pending = null
+            session.status = 'connected'
+            this.#notify(session.hostId)
+            break
+
+          case 'trusted':
+            session.pending = null
+            session.status = 'connecting'
+            this.#notify(session.hostId)
+            break
+
+          case 'closed':
+            session.status = 'closed'
+            session.message = msg.reason ?? ''
+            session.pending = null
+            session.sessionId = null
+            session.attachToken = null
+            session.lastSeq = null
+            this.#persist()
+            this.#notify(session.hostId)
+            break
+
+          case 'error': {
+            const staleSession = Boolean(session.sessionId)
+            if (['SESSION_CLOSED', 'SESSION_EXPIRED', 'SESSION_NOT_FOUND', 'BAD_TOKEN'].includes(msg.code)) {
+              session.status = 'closed'
+              session.message = msg.message ?? '会话已结束，请重新连接'
+              session.pending = null
+              session.sessionId = null
+              session.attachToken = null
+              session.lastSeq = null
+              this.#persist()
+              this.#notify(session.hostId)
+              // 刷新页面后 Host 上的旧会话可能已经过期。不要只显示
+              // “已断开”让用户再点一次，直接建一条新会话回到密码提示。
+              if (staleSession && !session.closed && !session.autoCreateTried) {
+                session.autoCreateTried = true
+                this.#create(session)
+              }
+            } else {
+              session.status = 'error'
+              session.message = msg.message ?? '出错了'
+              this.#notify(session.hostId)
+            }
+            break
           }
-          if (data === '\x7f' || data === '\b') {
-            session.passwordBuf = buf.slice(0, -1)
-            return
-          }
-          if (data.length === 1 && data >= ' ') session.passwordBuf = buf + data
-          return
         }
+      }
+
+      input(hostId, data) {
+        const session = this.sessions.get(hostId)
+        const ws = session?.ws
+        if (!ws || ws.readyState !== WebSocket.OPEN) return
         ws.send(JSON.stringify({ type: 'input', data }))
       }
 
-      /** 信任指纹后重连。走 REST，因为旧连接已被服务端关闭。 */
-      async trust(session, fingerprint) {
-        await api('/known-hosts', {
+      resize(hostId, cols, rows) {
+        const session = this.sessions.get(hostId)
+        const ws = session?.ws
+        if (!ws || ws.readyState !== WebSocket.OPEN) return
+        ws.send(JSON.stringify({ type: 'resize', cols, rows }))
+      }
+
+      /** 信任指纹。会话继续用同一条 WebSocket，不销毁终端、不重连。 */
+      async trust(session, fingerprint, confirm = false) {
+        if (!session?.sessionId) return
+        await api(`/sessions/${encodeURIComponent(session.sessionId)}/trust`, {
           method: 'POST',
-          body: JSON.stringify({
-            host: session.host.host,
-            port: session.host.port,
-            fingerprint,
-          }),
+          body: JSON.stringify({ fingerprint, confirm }),
         })
         session.pending = null
-        session.closed = false
-        session.term?.dispose()
-        session.term = null
-        this.#connect(session)
         this.#notify(session.hostId)
       }
 
-      /** 用户主动重连（连接已断的情况下）。 */
-      reconnect(session) {
-        // 保留终端（屏幕内容不丢），只重建 WebSocket。
-        // 断开期间用户仍能看到之前的输出，连上后接着往下写。
-        session.closed = false
+      /** 取消指纹确认：删掉 Host 上的半开会话，保留终端内容。 */
+      async cancel(session) {
+        const id = session?.sessionId
+        if (!session) return
         session.pending = null
-        session.awaitingPassword = false
-        session.passwordBuf = ''
-        this.#connect(session)
+        session.sessionId = null
+        session.attachToken = null
+        session.lastSeq = null
+        session.status = 'closed'
+        session.message = ''
+        try { session.ws?.close() } catch {}
+        session.ws = null
+        this.#persist()
         this.#notify(session.hostId)
+        if (id) {
+          try { await api(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }) } catch {}
+        }
       }
 
-      /** 关闭并移除一个会话。只有用户点关闭标签或删主机时才调用。 */
-      close(hostId) {
+      /** 用户点重新连接。有 sessionId 就 attach，没有就新建会话。 */
+      reconnect(session) {
+        if (!session) return
+        session.pending = null
+        if (session.sessionId) {
+          this.#attach(session)
+          return
+        }
+        session.term?.reset()
+        session.status = 'connecting'
+        session.message = ''
+        this.#create(session)
+      }
+
+      /** 只断开浏览器这一侧，Host 上的 SSH 会话保留。 */
+      detach(hostId) {
         const session = this.sessions.get(hostId)
         if (!session) return
-        session.closed = true
-        try { session.ws?.close() } catch {}
-        session.term?.dispose()
-        this.sessions.delete(hostId)
+        const ws = session.ws
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: 'detach' })) } catch {}
+        }
+        try { ws?.close() } catch {}
+        session.ws = null
+        if (session.status !== 'closed' && session.status !== 'error') session.status = 'detached'
         this.#notify(hostId)
       }
 
-      /**
-       * 页面回到前台时调用。
-       *
-       * 手机切后台后系统会挂起 WebSocket，回到前台时连接通常已经死了，
-       * 但 onclose 不一定触发。这里主动查一遍 readyState，把断掉的会话
-       * 标成 closed，让用户看到"重新连接"按钮，而不是对着一个死终端敲字。
-       */
-      /** 页面被切到后台。 */
-      markHidden() {
-        this.hiddenAt = Date.now()
+      detachAll() {
+        for (const hostId of [...this.sessions.keys()]) this.detach(hostId)
       }
 
-      /**
-       * 页面回到前台。
-       *
-       * iOS 切后台约 30 秒内 WebSocket 通常还活着，直接继续用就是真·秒恢复；
-       * 超过这个时间基本已经断了，此时自动重连一次——反正密码本来就要重输，
-       * 不如把"断开 + 重连"这一跳替用户省掉，直接回到 password: 提示。
-       *
-       * 但只对离开时间较短的会话自动重连：隔了很久（比如半小时）回来，
-       * 用户可能只是误触，不该突然弹出密码提示。
-       */
-      resumeAll() {
-        const now = Date.now()
-        const awayMs = this.hiddenAt ? now - this.hiddenAt : 0
-        this.hiddenAt = 0
-        const AUTO_RESUME_MS = 10 * 60 * 1000
-
-        for (const session of this.sessions.values()) {
-          const state = session.ws?.readyState
-          if (state === WebSocket.OPEN) {
-            // 连接还活着：把后台这段时间算作空闲，但不要立刻踢掉
-            session.lastActiveAt = now
-            continue
-          }
-          const wasLive = session.status === 'connected' || session.status === 'connecting'
-          if (!wasLive) continue
-
-          if (awayMs > 0 && awayMs <= AUTO_RESUME_MS && !session.closed) {
-            // 短暂离开后回来：自动重连，用户直接看到 password: 提示
-            session.lastActiveAt = now
-            this.reconnect(session)
-          } else {
-            session.status = 'closed'
-            session.message = ''
-          }
+      /** 关闭并删除会话。只有用户关标签或删主机时调用。 */
+      async close(hostId) {
+        const session = this.sessions.get(hostId)
+        if (!session) return
+        const id = session.sessionId
+        session.closed = true
+        try { session.ws?.close() } catch {}
+        session.ws = null
+        session.term?.dispose()
+        this.sessions.delete(hostId)
+        this.#persist()
+        this.#notify(hostId)
+        if (id) {
+          try { await api(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }) } catch {}
         }
-        this.#notifyAll()
       }
 
-      #notifyAll() {
-        for (const fn of this.listeners) fn(null)
+      /** 页面回到前台：把没有 WebSocket 的会话重新接上。 */
+      resumeAll() {
+        for (const session of this.sessions.values()) {
+          if (!session.ws && session.sessionId && !session.creating) this.#attach(session)
+        }
       }
 
-      /** 主题变了，把所有终端的行缓存清掉重绘。 */
       repaintAll() {
         for (const session of this.sessions.values()) session.term?.repaint()
       }
 
-      /**
-       * 启动空闲巡检。
-       *
-       * 每分钟看一次，超过 idleTimeoutMs 没有输入也没有状态变化的会话
-       * 会被断开——SSH 连接一直挂着既占资源也留着一条可被利用的通道。
-       */
-      startIdleWatch() {
-        if (this.idleTimer || this.idleTimeoutMs <= 0) return
-        // 巡检间隔取超时的一半、最多一分钟：默认 30 分钟时每分钟查一次，
-        // 调成 1 分钟这种小值也能在半分钟内触发，不会拖到两倍超时才断。
-        const tickMs = Math.max(1000, Math.min(60_000, Math.floor(this.idleTimeoutMs / 2)))
-        this.idleTimer = setInterval(() => {
-          const now = Date.now()
-          for (const [hostId, session] of this.sessions) {
-            // 等密码的会话用同一个超时：用户连上却一直不输，连接不该永久挂着。
-            // 期间每次敲键都会刷新 lastActiveAt，正常输入不会被打断。
-            if (now - session.lastActiveAt < this.idleTimeoutMs) continue
-            session.term?.write('\r\n\x1b[2m[空闲超时，连接已断开]\x1b[0m\r\n')
-            this.close(hostId)
-          }
-        }, tickMs)
-        // Node 与浏览器的 timer 类型不同，统一按"有 unref 就 unref"处理
-        this.idleTimer?.unref?.()
-      }
-
-      stopIdleWatch() {
-        if (!this.idleTimer) return
-        clearInterval(this.idleTimer)
-        this.idleTimer = null
-      }
-
-      /** 关掉所有会话（插件卸载时）。 */
+      /** 插件卸载时只 detach；Host 的 grace 计时器会负责收尾。 */
       closeAll() {
-        for (const id of [...this.sessions.keys()]) this.close(id)
+        this.detachAll()
       }
     }
 
@@ -1975,6 +2098,8 @@ function encodeKey(e) {
       const [keybarPinned, setKeybarPinned] = useState(false)
       // 用户往上翻了历史 → 显示"回到底部"按钮
       const [scrolledUp, setScrolledUp] = useState(false)
+      // 主机密钥变更时必须手动勾选，不能一键信任
+      const [confirmChanged, setConfirmChanged] = useState(false)
 
       const jumpToBottom = useCallback(() => {
         store.get(host.id)?.term?.scrollToBottom()
@@ -2027,8 +2152,13 @@ function encodeKey(e) {
 
       const acceptKey = async () => {
         if (!session?.pending) return
+        if (session.pending.kind === 'changed' && !confirmChanged) return
         try {
-          await store.trust(session, session.pending.fingerprint)
+          await store.trust(
+            session,
+            session.pending.fingerprint,
+            session.pending.kind === 'changed' ? confirmChanged : false,
+          )
         } catch (err) {
           session.pending = null
           session.message = `保存指纹失败：${err.message}`
@@ -2041,8 +2171,12 @@ function encodeKey(e) {
       const message = session?.message ?? ''
       const pending = session?.pending ?? null
 
+      useEffect(() => {
+        setConfirmChanged(false)
+      }, [pending?.fingerprint])
+
       return h('div', { style: { position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' } },
-        status === 'closed' || status === 'error'
+        status === 'closed' || status === 'error' || status === 'detached'
           ? h('div', { style: styles.banner },
               h('span', null, status === 'error' ? `${t('error')}: ${message}` : t('disconnected')),
               h('button', {
@@ -2086,7 +2220,7 @@ function encodeKey(e) {
                   pending.kind === 'changed' ? t('trustChangedBody') : t('trustBody')),
                 pending.kind === 'changed'
                   ? h('div', { style: { fontSize: 11, opacity: 0.7 } },
-                      h('div', null, `old: ${pending.oldFingerprint}`),
+                      h('div', null, `old: ${pending.changedFrom}`),
                       h('div', null, `new: ${pending.fingerprint}`))
                   : null,
                 h('code', {
@@ -2095,17 +2229,35 @@ function encodeKey(e) {
                     background: 'var(--dsw-alias-bg-l1)',
                   },
                 }, pending.fingerprint),
+                pending.kind === 'changed'
+                  ? h('label', {
+                      style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 },
+                    },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: confirmChanged,
+                        onChange: e => setConfirmChanged(e.target.checked),
+                      }),
+                      t('trustConfirm'))
+                  : null,
                 h('div', { style: styles.modalActions },
                   h('button', {
                     style: styles.btn,
                     onClick: () => {
-                      session.pending = null
-                      session.status = 'closed'
-                      try { session.ws?.close() } catch {}
+                      store.cancel(session)
                       forceRender(n => n + 1)
                     },
                   }, t('cancel')),
-                  h('button', { style: styles.btnPrimary, onClick: acceptKey }, t('trustAccept')))))
+                  h('button', {
+                    style: {
+                      ...styles.btnPrimary,
+                      ...(pending.kind === 'changed' && !confirmChanged
+                        ? { opacity: 0.5, cursor: 'not-allowed' }
+                        : {}),
+                    },
+                    disabled: pending.kind === 'changed' && !confirmChanged,
+                    onClick: acceptKey,
+                  }, t('trustAccept')))))
           : null)
     }
 
@@ -2351,53 +2503,37 @@ function encodeKey(e) {
       apply(ctx) {
         // 会话仓库挂在插件作用域，生命周期长于任何一次组件挂载，
         // 这样切换 DSH 会话时 SSH 连接不会被断开。
-        // 空闲超时由 Host 配置决定；读不到就用 30 分钟的默认值。
-        //
-        // SyncedConfig 只同步 Config 里标了 .volatile() 的字段，而且每个字段
-        // 是带 get() 的引用对象，不是裸值 —— 直接读属性会拿到 undefined。
-        const synced = ctx.get?.('config')?.resolveConfigByPackage?.('dsh-ssh-console')
-        const rawIdle = synced?.idleTimeoutMinutes?.get?.()
-        const idleMinutes = Number(rawIdle ?? 30)
-        const store = new SessionStore({
-          idleTimeoutMs: Number.isFinite(idleMinutes) && idleMinutes > 0 ? idleMinutes * 60_000 : 0,
-        })
-        store.startIdleWatch()
-        ctx.effect(() => () => {
-          store.stopIdleWatch()
-          store.closeAll()
-        }, 'ssh-console: close sessions on unload')
+        // SSH 会话在 Host 上，浏览器只负责 attach。离开页面时 detach，
+        // 回来时 resumeAll() 重新接上；密码不需要重输。
+        const store = new SessionStore()
+        ctx.effect(() => () => store.closeAll(), 'ssh-console: detach sessions on unload')
 
-        // 主题切换后终端要重绘：单元格里存的是具体色值，不是 CSS 变量。
-        // 页面切后台 / 回到前台。
-        //
-        // iOS 切走约 30 秒内 WebSocket 多半还活着，回来直接接着用；
-        // 超过这个时间连接基本已死，自动重连回 password: 提示。
-        // 这是 iOS 的硬限制：页面一进后台 JS 就停止执行，没有 API 能延长。
+        // 页面切后台 / 回到前台。后台不主动断，iOS 挂起 WebSocket 也没关系；
+        // 回到前台时把已经断掉的会话重新 attach。
         ctx.effect(() => {
           const onVisibility = () => {
-            if (document.visibilityState === 'hidden') {
-              store.markHidden()
-            } else {
-              store.resumeAll()
-            }
+            if (document.visibilityState === 'visible') store.resumeAll()
           }
           const onFocus = () => {
             if (document.visibilityState === 'visible') store.resumeAll()
           }
+          const onPageShow = () => store.resumeAll()
           document.addEventListener('visibilitychange', onVisibility)
           window.addEventListener('focus', onFocus)
+          window.addEventListener('pageshow', onPageShow)
           return () => {
             document.removeEventListener('visibilitychange', onVisibility)
             window.removeEventListener('focus', onFocus)
+            window.removeEventListener('pageshow', onPageShow)
           }
         }, 'ssh-console: resume on foreground')
 
-        // 页面即将被卸载（手机切走或关闭）：记下时间，供返回时判断。
+        // 页面即将被卸载：只 detach，Host 上的会话按 grace 保留。
         ctx.effect(() => {
-          const onHide = () => store.markHidden()
+          const onHide = () => store.detachAll()
           window.addEventListener('pagehide', onHide)
           return () => window.removeEventListener('pagehide', onHide)
-        }, 'ssh-console: mark hidden on pagehide')
+        }, 'ssh-console: detach on pagehide')
 
         ctx.effect(() => {
           const observer = new MutationObserver(() => store.repaintAll())

@@ -5,9 +5,17 @@
     - id: ssh-console
       name: dsh-ssh-console
       config:
-        # 连接超时（毫秒）。留足时间让用户在终端里输密码。
-        readyTimeoutMs: 60000
+        # 连接超时（毫秒），默认 5 分钟，留足时间让用户在终端里输密码。
+        readyTimeoutMs: 300000
         # 单次连接最多允许输错几次密码。
         maxPasswordAttempts: 3
         # 会话空闲多久后自动断开（分钟），0 表示不断开。
         idleTimeoutMinutes: 30
+        # 浏览器断开后保留 SSH 会话多久（分钟），0 表示立刻关闭。
+        detachGraceMinutes: 5
+        # 同时存在的 SSH 会话上限。
+        maxSessions: 8
+        # Host 侧终端保留的 scrollback 行数。
+        scrollback: 2000
+        # 输出 ring 的字节上限。
+        ringMaxBytes: 524288

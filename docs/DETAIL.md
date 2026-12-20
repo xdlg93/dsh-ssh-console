@@ -6,6 +6,7 @@
 
 - 连**本机**（`127.0.0.1:22`）、**局域网主机**、**任何开了 SSH 的公网服务器**
 - 密码**只在终端里输入一次**，用完即弃，不写盘
+- 会话由 Host 持有。浏览器切后台、刷新页面只断开显示连接，SSH 会话继续活着，回来重新 attach 不用再输密码
 - 支持颜色、`vim`、`htop`、中文、复制粘贴、多标签
 
 ## 为什么能绕过 NoNewPrivileges
@@ -25,8 +26,9 @@ SSH 是**网络连接**，不是子进程。`NoNewPrivileges` 只约束本进程
 
 ## 安全
 
-- **主机指纹校验**：首次连接显示指纹让你确认；之后指纹变了直接阻断
-- **密码不落盘**：只在内存里停到认证完成
+- **主机指纹校验**：首次连接显示指纹让你确认；之后指纹变了会阻断并要求显式确认
+- **密码不落盘**：只在内存里停到认证完成，不进日志
+- **会话绑定 attach token**：浏览器用一次性 token 重新接上 Host 的会话，token 存在 `sessionStorage`
 - 主机列表存 `$DSH_HOME/dsh-ssh-console/hosts.json`（0600），只有地址/端口/用户名
 
 ## 配置
@@ -36,8 +38,13 @@ SSH 是**网络连接**，不是子进程。`NoNewPrivileges` 只约束本进程
 ```yaml
 - id: ssh-console
   config:
-    readyTimeoutMs: 60000      # 连接超时，要留足输密码的时间
+    readyTimeoutMs: 300000      # 连接超时，默认 5 分钟，要留足输密码的时间
     maxPasswordAttempts: 3     # 最多输错几次
+    idleTimeoutMinutes: 30     # 空闲多久自动断开，0 表示不断开
+    detachGraceMinutes: 5      # 浏览器断开后保留会话多久，0 表示立刻关闭
+    maxSessions: 8             # 同时存在的 SSH 会话上限
+    scrollback: 2000           # Host 侧保留的 scrollback 行数
+    ringMaxBytes: 524288       # 输出 ring 的字节上限
 ```
 
 ## 当前限制

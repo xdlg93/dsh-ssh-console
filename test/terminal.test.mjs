@@ -77,6 +77,15 @@ test('writes plain text to the first line', () => {
   assert.equal(lineText(term, 0), 'hello world')
 })
 
+test('reset clears the screen and scrollback', () => {
+  const term = new LightTerminal(new El('div'), { cols: 20, rows: 5, onInput() {} })
+  term.write('hello')
+  term.write('\r\nworld')
+  term.reset()
+  assert.equal(lineText(term, 0), '')
+  assert.equal(term.scrollback.length, 0)
+})
+
 test('applies SGR colours and resets them', () => {
   const term = new LightTerminal(new El('div'), { cols: 80, rows: 24, onInput() {} })
   term.write('\x1b[32mgreen\x1b[0m plain')

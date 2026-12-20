@@ -27,8 +27,9 @@ SSH 不受这个限制——它是**网络连接**，不是子进程派生。目
 
 - 密码登录，密码**不落盘**，认证完成即丢弃
 - 主机指纹校验（防中间人）
-- 多标签，每个标签独立会话，切换不重连
-- 离开插件页（切到别的会话）再回来，连接和标签都还在，不用重新输密码
+- 多标签；同一主机复用会话，不同主机各自独立，切换不重连
+- 离开插件页、切后台、刷新页面后，标签和 SSH 会话都还在，重新 attach 不用再输密码
+- 会话由 Host 持有，浏览器断开只 detach；默认保留 5 分钟
 - 空闲 30 分钟自动断开，只把按键算作活动
 - 终端配色跟随 DSH 明暗主题
 - 终端支持颜色、`vim`、`htop`、中文、复制粘贴
@@ -50,9 +51,13 @@ SSH 不受这个限制——它是**网络连接**，不是子进程派生。目
 ```yaml
 - id: ssh-console
   config:
-    readyTimeoutMs: 60000      # 连接超时，要留足输密码的时间
+    readyTimeoutMs: 300000      # 连接超时，默认 5 分钟，要留足输密码的时间
     maxPasswordAttempts: 3     # 最多输错几次密码
     idleTimeoutMinutes: 30     # 空闲多久自动断开，0 表示不断开
+    detachGraceMinutes: 5      # 浏览器断开后保留会话多久，0 表示立刻关闭
+    maxSessions: 8             # 同时存在的 SSH 会话上限
+    scrollback: 2000           # Host 侧终端保留的 scrollback 行数
+    ringMaxBytes: 524288       # 输出 ring 的字节上限
     dataDir: ''                # 主机列表目录，留空用 $DSH_HOME/dsh-ssh-console
 ```
 

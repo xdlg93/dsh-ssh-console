@@ -1,7 +1,8 @@
 /**
- * REST 接口：主机的增删改查 + known_hosts 管理。
+ * REST 接口：主机、known_hosts 和会话控制面。
  *
- * 这里刻意没有"保存密码"的接口——密码只在 WebSocket 会话里用一次。
+ * 会话的创建、信任指纹、关闭都走这里。WebSocket 只负责 attach 和数据。
+ * 这里刻意没有“保存密码”的接口，密码只在 WebSocket 的 auth 状态里。
  */
 
 /** 读请求体，限制大小避免大包打满内存。 */
@@ -40,11 +41,16 @@ function sendJson(res, status, value) {
   res.end(body)
 }
 
+function integerInRange(value, min, max) {
+  const number = Number(value)
+  return Number.isInteger(number) && number >= min && number <= max ? number : null
+}
+
 /**
  * 构建前缀路由处理函数。
- * @param {{ store: import('./store.js').HostStore }} deps
+ * @param {{ store: import('./store.js').HostStore, manager: import('./session-manager.js').SessionManager }} deps
  */
-export function createRoutes({ store }) {
+export function createRoutes({ store, manager }) {
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost')
     const pathname = url.pathname.replace(/\/+$/, '')
@@ -54,6 +60,43 @@ export function createRoutes({ store }) {
     const rest = segments.slice(2)
 
     try {
+      // GET /sessions
+      if (rest[0] === 'sessions' && rest.length === 1) {
+        if (req.method === 'GET') return sendJson(res, 200, { sessions: manager.list() })
+        if (req.method === 'POST') {
+          const body = await readBody(req)
+          const host = store.get(String(body?.hostId ?? ''))
+          if (!host) return sendJson(res, 404, { error: '主机不存在' })
+
+          const cols = body.cols === undefined ? 120 : integerInRange(body.cols, 1, 500)
+          const rows = body.rows === undefined ? 30 : integerInRange(body.rows, 1, 200)
+          if (cols === null) return sendJson(res, 400, { error: 'cols 必须是 1-500 的整数' })
+          if (rows === null) return sendJson(res, 400, { error: 'rows 必须是 1-200 的整数' })
+
+          return sendJson(res, 201, manager.create({ host, cols, rows }))
+        }
+        return sendJson(res, 405, { error: '不支持的方法' })
+      }
+
+      // DELETE /sessions/:id
+      if (rest[0] === 'sessions' && rest.length === 2 && req.method === 'DELETE') {
+        const id = decodeURIComponent(rest[1])
+        manager.close(id, 'deleted')
+        return sendJson(res, 200, { ok: true })
+      }
+
+      // POST /sessions/:id/trust
+      if (rest[0] === 'sessions' && rest.length === 3 && rest[2] === 'trust' && req.method === 'POST') {
+        const id = decodeURIComponent(rest[1])
+        const body = await readBody(req)
+        const fingerprint = String(body?.fingerprint ?? '').trim()
+        if (!fingerprint.startsWith('SHA256:')) {
+          return sendJson(res, 400, { error: '指纹格式应为 SHA256:...' })
+        }
+        manager.trust(id, fingerprint, body?.confirm === true)
+        return sendJson(res, 200, { ok: true })
+      }
+
       // GET /hosts
       if (rest[0] === 'hosts' && rest.length === 1) {
         if (req.method === 'GET') return sendJson(res, 200, { hosts: store.list() })
@@ -87,28 +130,12 @@ export function createRoutes({ store }) {
         if (req.method === 'GET') {
           return sendJson(res, 200, { knownHosts: store.knownHosts() })
         }
-        // POST /known-hosts：信任一台主机的指纹。
-        // 指纹确认发生在 SSH 握手失败之后，那时 WebSocket 已被服务端关闭，
-        // 所以这一步必须走 REST，不能复用会话连接。
-        if (req.method === 'POST') {
-          const body = await readBody(req)
-          const host = String(body?.host ?? '').trim()
-          const port = Number(body?.port ?? 22)
-          const fingerprint = String(body?.fingerprint ?? '').trim()
-          if (!host) return sendJson(res, 400, { error: '缺少 host' })
-          if (!Number.isInteger(port) || port < 1 || port > 65535) {
-            return sendJson(res, 400, { error: '端口不合法' })
-          }
-          if (!fingerprint.startsWith('SHA256:')) {
-            return sendJson(res, 400, { error: '指纹格式应为 SHA256:...' })
-          }
-          store.trustHostKey(host, port, fingerprint)
-          return sendJson(res, 200, { ok: true })
-        }
-        return sendJson(res, 405, { error: '不支持的方法' })
+        // 不再接受直接 POST 指纹：信任必须绑定到一条正在等待确认的会话，
+        // 否则任何已认证的请求都能预先信任一个没有见过的密钥。
+        return sendJson(res, 405, { error: '不支持的方法，请通过会话确认指纹' })
       }
 
-      // DELETE /known-hosts/:hostPort  （hostPort 形如 192.0.2.1:22，需 URL 编码）
+      // DELETE /known-hosts/:hostPort
       if (rest[0] === 'known-hosts' && rest.length === 2 && req.method === 'DELETE') {
         const key = decodeURIComponent(rest[1])
         const index = key.lastIndexOf(':')
@@ -119,7 +146,11 @@ export function createRoutes({ store }) {
 
       return sendJson(res, 404, { error: '接口不存在' })
     } catch (err) {
-      return sendJson(res, 400, { error: err?.message ?? String(err) })
+      const status = Number.isInteger(err?.status) ? err.status : 400
+      return sendJson(res, status, {
+        error: err?.message ?? String(err),
+        ...(err?.code ? { code: err.code } : {}),
+      })
     }
   }
 }

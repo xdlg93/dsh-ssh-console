@@ -1,251 +1,189 @@
 /**
- * WebSocket 终端通道。
+ * WebSocket 网关。
  *
- * 一个 WebSocket = 一个 SSH 会话。协议极简：
- *   服务端 → 客户端  JSON 控制帧
- *   服务端 → 客户端  二进制帧 = 终端输出
- *   客户端 → 服务端  JSON 控制帧（input / resize / password / close / trust）
- *
- * 用二进制帧传终端数据，避免 base64 把字节量膨胀 33%。
+ * 一个 WebSocket 只是一次 attach。会话在 SessionManager 里，socket 断开
+ * 不会结束 SSH。协议见 P1 实现规格：
+ *   attach / input / resize / trust / detach
+ *   attached / snapshot / 二进制输出 / hostkey / auth / ready / trusted / closed / error
  */
-import crypto from 'node:crypto'
-import { SshSession } from './session.js'
+import { WebSocketServer, WebSocket } from 'ws'
 
-/** 极小的 WebSocket 帧解析器：只处理插件需要的文本与二进制帧。 */
-class FrameReader {
-  #buffer = Buffer.alloc(0)
-  #onMessage
-  #onClose
-  #closed = false
+const ATTACH_TIMEOUT_MS = 10_000
+const HEARTBEAT_MS = 30_000
 
-  constructor(onMessage, onClose) {
-    this.#onMessage = onMessage
-    this.#onClose = onClose
+function sendJson(ws, value) {
+  if (ws.readyState !== WebSocket.OPEN) return
+  try {
+    ws.send(JSON.stringify(value))
+  } catch {
+    // socket 可能刚关闭。
   }
+}
 
-  push(chunk) {
-    this.#buffer = Buffer.concat([this.#buffer, chunk])
-    while (this.#buffer.length >= 2) {
-      const first = this.#buffer[0]
-      const second = this.#buffer[1]
-      const opcode = first & 0x0f
-      const masked = (second & 0x80) !== 0
-      let length = second & 0x7f
-      let offset = 2
+function sendError(ws, code, message) {
+  sendJson(ws, { type: 'error', code, message })
+}
 
-      if (length === 126) {
-        if (this.#buffer.length < 4) return
-        length = this.#buffer.readUInt16BE(2)
-        offset = 4
-      } else if (length === 127) {
-        if (this.#buffer.length < 10) return
-        const big = this.#buffer.readBigUInt64BE(2)
-        if (big > BigInt(16 * 1024 * 1024)) {
-          this.#fail('帧过大')
-          return
-        }
-        length = Number(big)
-        offset = 10
+/**
+ * 创建 WS 网关。返回的 handleUpgrade 直接交给 DSH 的 registerUpgrade。
+ */
+export function createWsGateway({ manager, logger = console } = {}) {
+  if (!manager) throw new Error('createWsGateway 需要 manager')
+
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 1024 * 1024,
+    perMessageDeflate: false,
+  })
+
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        ws.terminate()
+        continue
       }
-
-      const maskOffset = offset
-      if (masked) offset += 4
-      if (this.#buffer.length < offset + length) return
-
-      let payload = this.#buffer.subarray(offset, offset + length)
-      if (masked) {
-        const mask = this.#buffer.subarray(maskOffset, maskOffset + 4)
-        payload = Buffer.from(payload.map((byte, index) => byte ^ mask[index & 3]))
+      ws.isAlive = false
+      try {
+        ws.ping()
+      } catch {
+        // 下一轮会 terminate。
       }
-      this.#buffer = this.#buffer.subarray(offset + length)
+    }
+  }, HEARTBEAT_MS)
+  heartbeat.unref?.()
 
-      if (opcode === 0x8) {
-        this.#closed = true
-        this.#onClose()
+  wss.on('error', err => {
+    logger?.warn?.('[dsh-ssh-console] websocket server error', err?.message ?? err)
+  })
+
+  function onConnection(ws) {
+    ws.isAlive = true
+    ws.sessionId = null
+
+    const attachTimer = setTimeout(() => {
+      sendError(ws, 'ATTACH_TIMEOUT', '10 秒内没有收到 attach')
+      try {
+        ws.close(4000, 'attach timeout')
+      } catch {
+        // 已经关闭。
+      }
+    }, ATTACH_TIMEOUT_MS)
+    attachTimer.unref?.()
+
+    ws.on('pong', () => {
+      ws.isAlive = true
+    })
+
+    ws.on('message', async (data, isBinary) => {
+      if (isBinary) {
+        sendError(ws, 'BAD_MESSAGE', '不支持二进制客户端消息')
         return
       }
-      if (opcode === 0x9) continue // ping：交给上层保活，这里忽略
-      if (opcode === 0x1 || opcode === 0x2 || opcode === 0x0) {
-        this.#onMessage(payload, opcode === 0x2)
+
+      let msg
+      try {
+        msg = JSON.parse(data.toString('utf8'))
+      } catch {
+        sendError(ws, 'BAD_JSON', '消息不是合法 JSON')
+        return
       }
-    }
+
+      try {
+        if (!ws.sessionId) {
+          if (msg?.type !== 'attach') {
+            sendError(ws, 'ATTACH_REQUIRED', '第一条消息必须是 attach')
+            return
+          }
+          clearTimeout(attachTimer)
+          const sessionId = String(msg.sessionId ?? '')
+          ws.sessionId = sessionId
+          try {
+            await manager.attach(sessionId, ws, {
+              token: msg.token,
+              cols: msg.cols,
+              rows: msg.rows,
+              lastSeq: msg.lastSeq,
+            })
+          } catch (err) {
+            // attach 失败时清掉身份，后续 close 不会误 detach 别人的会话。
+            ws.sessionId = null
+            throw err
+          }
+          return
+        }
+
+        switch (msg?.type) {
+          case 'input':
+            manager.input(ws.sessionId, String(msg.data ?? ''))
+            break
+          case 'resize':
+            manager.resize(ws.sessionId, msg.cols, msg.rows)
+            break
+          case 'trust':
+            manager.trust(ws.sessionId, String(msg.fingerprint ?? ''), msg.confirm === true)
+            break
+          case 'detach':
+            manager.detach(ws.sessionId, ws)
+            try {
+              ws.close(1000, 'detached')
+            } catch {
+              // 已经关闭。
+            }
+            break
+          default:
+            sendError(ws, 'BAD_MESSAGE', `未知消息类型：${String(msg?.type)}`)
+        }
+      } catch (err) {
+        const code = err?.code ?? 'REQUEST_FAILED'
+        sendError(ws, code, err?.message ?? String(err))
+        if (!ws.sessionId || [403, 404, 410].includes(err?.status)) {
+          try {
+            ws.close(1008, 'attach failed')
+          } catch {
+            // 已经关闭。
+          }
+        }
+      }
+    })
+
+    ws.on('close', () => {
+      clearTimeout(attachTimer)
+      if (ws.sessionId) manager.detach(ws.sessionId, ws)
+    })
+
+    ws.on('error', err => {
+      logger?.warn?.('[dsh-ssh-console] websocket error', err?.message ?? err)
+    })
   }
 
-  #fail(reason) {
-    this.#closed = true
-    this.#onClose(reason)
-  }
-
-  get closed() {
-    return this.#closed
-  }
-}
-
-/** 按 RFC 6455 编码一帧。服务端发出的帧不加掩码。 */
-export function encodeFrame(payload, opcode) {
-  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload)
-  const length = data.length
-  let header
-
-  if (length < 126) {
-    header = Buffer.alloc(2)
-    header[1] = length
-  } else if (length < 65536) {
-    header = Buffer.alloc(4)
-    header[1] = 126
-    header.writeUInt16BE(length, 2)
-  } else {
-    header = Buffer.alloc(10)
-    header[1] = 127
-    header.writeBigUInt64BE(BigInt(length), 2)
-  }
-  header[0] = 0x80 | opcode
-  return Buffer.concat([header, data])
-}
-
-/**
- * 完成 HTTP → WebSocket 升级握手，返回一个可以 send 的 socket 包装。
- * @param {import('node:http').IncomingMessage} req
- * @param {import('node:stream').Duplex} socket
- * @returns {boolean} 握手是否成功
- */
-export function acceptUpgrade(req, socket) {
-  const key = req.headers['sec-websocket-key']
-  if (!key) {
-    socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
-    return false
-  }
-  const accept = crypto.createHash('sha1')
-    .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
-    .digest('base64')
-
-  socket.write(
-    'HTTP/1.1 101 Switching Protocols\r\n' +
-    'Upgrade: websocket\r\n' +
-    'Connection: Upgrade\r\n' +
-    `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
-  )
-  return true
-}
-
-/**
- * 为一个已升级的 socket 建立 SSH 会话并桥接双向数据。
- *
- * @param {object} params
- * @param {import('node:stream').Duplex} params.socket 已升级的 socket
- * @param {import('node:http').IncomingMessage} params.req 原始请求（用于读 query）
- * @param {import('./store.js').HostStore} params.store
- * @param {object} params.config 插件配置
- */
-export function bridgeSession({ socket, req, store, config, host }) {
-  const url = new URL(req.url, 'http://localhost')
-  const cols = Number(url.searchParams.get('cols')) || 120
-  const rows = Number(url.searchParams.get('rows')) || 30
-
-  let session
-
-  const sendJson = obj => {
-    if (socket.destroyed) return
-    socket.write(encodeFrame(JSON.stringify(obj), 0x1))
-  }
-  const sendBinary = text => {
-    if (socket.destroyed) return
-    socket.write(encodeFrame(Buffer.from(text, 'utf8'), 0x2))
-  }
-  const shutdown = () => {
-    if (socket.destroyed) return
-    try {
-      socket.end(encodeFrame(Buffer.alloc(0), 0x8))
-    } catch {
-      socket.destroy()
-    }
-  }
-
-  session = new SshSession({
-    host: host.host,
-    port: host.port,
-    username: host.username,
-    cols,
-    rows,
-    knownHosts: store.knownHosts(),
-    readyTimeoutMs: config.readyTimeoutMs,
-    maxPasswordAttempts: config.maxPasswordAttempts,
-    emit: event => {
-      switch (event.type) {
-        case 'output':
-          sendBinary(event.data)
-          break
-        case 'need-password':
-          sendJson({ type: 'need-password' })
-          break
-        case 'ready':
-          sendJson({ type: 'ready' })
-          break
-        case 'shell-opened':
-          sendJson({ type: 'shell-opened' })
-          break
-        case 'hostkey-unknown':
-          sendJson({ type: 'hostkey-unknown', fingerprint: event.fingerprint })
-          break
-        case 'hostkey-changed':
-          sendJson({
-            type: 'hostkey-changed',
-            oldFingerprint: event.oldFingerprint,
-            newFingerprint: event.newFingerprint,
-          })
-          break
-        case 'error':
-          sendJson({ type: 'error', message: event.message })
-          break
-        case 'close':
-          sendJson({ type: 'close' })
-          shutdown()
-          break
+  return {
+    handleUpgrade(req, socket, head) {
+      try {
+        wss.handleUpgrade(req, socket, head, ws => onConnection(ws))
+      } catch (err) {
+        logger?.warn?.('[dsh-ssh-console] upgrade failed', err?.message ?? err)
+        try {
+          socket.destroy()
+        } catch {
+          // 已经关闭。
+        }
       }
     },
-  })
 
-  const reader = new FrameReader((payload, isBinary) => {
-    if (isBinary) {
-      // 二进制帧直接当终端输入（含密码字符，由前端决定何时提交）
-      session.write(payload.toString('utf8'))
-      return
-    }
-    let msg
-    try {
-      msg = JSON.parse(payload.toString('utf8'))
-    } catch {
-      return
-    }
-    switch (msg?.type) {
-      case 'input':
-        session.write(String(msg.data ?? ''))
-        break
-      case 'password':
-        session.submitPassword(String(msg.data ?? ''))
-        break
-      case 'resize':
-        session.resize(Number(msg.cols) || cols, Number(msg.rows) || rows)
-        break
-      case 'trust':
-        // 保留兼容：正常路径下指纹确认走 REST，这里只是兜底。
-        store.trustHostKey(host.host, host.port, String(msg.fingerprint ?? ''))
-        sendJson({ type: 'trusted' })
-        session.close()
-        break
-      case 'close':
-        session.close()
-        break
-    }
-  }, () => {
-    session.close()
-    socket.destroy()
-  })
-
-  socket.on('data', chunk => reader.push(chunk))
-  socket.on('error', () => session.close())
-  socket.on('close', () => session.close())
-
-  sendJson({ type: 'hello', host: host.host, port: host.port, username: host.username })
-  session.connect()
+    close() {
+      clearInterval(heartbeat)
+      for (const ws of wss.clients) {
+        try {
+          ws.terminate()
+        } catch {
+          // 已经关闭。
+        }
+      }
+      try {
+        wss.close()
+      } catch {
+        // 已经关闭。
+      }
+    },
+  }
 }
