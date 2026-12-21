@@ -20,7 +20,7 @@ function hostInitial(host) {
 }
 
 /** 订阅媒体查询，横竖屏和 iPad 分屏都会触发。 */
-function useMediaQuery(query) {
+export function useMediaQuery(query) {
   const [matches, setMatches] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia(query).matches
@@ -42,7 +42,7 @@ function useMediaQuery(query) {
  * 不直接用 viewportHeight 覆盖整页：那样面板会溢出 DSH 的 slot，
  * 或者比 slot 矮一截。这里只把 slot 被键盘遮住的部分减掉。
  */
-function usePanelHeight(ref) {
+export function usePanelHeight(ref) {
   const [state, setState] = useState({ height: null, keyboardOpen: false })
 
   useEffect(() => {
@@ -129,7 +129,7 @@ function HostRow({ host, active, t, onOpen, onEdit, onRemove }) {
       }, IconTrash(16))))
 }
 
-function HostDialog({ t, initial, onCancel, onSubmit }) {
+export function HostDialog({ t, initial, onCancel, onSubmit }) {
   const [form, setForm] = useState(initial ?? { name: '', host: '', port: 22, username: '' })
   const [error, setError] = useState('')
   const firstRef = useRef(null)
@@ -194,9 +194,15 @@ function KeyButton({ label, title, onPress }) {
     style: keyBtnStyle(),
     onPointerDown: e => {
       if (e.button !== 0) return
+      // 只阻止焦点转移，动作在 pointerup 里发；这样横向拖动可以滚动。
+      e.preventDefault()
+    },
+    onPointerUp: e => {
+      if (e.button !== 0) return
       e.preventDefault()
       onPress()
     },
+    onMouseDown: e => e.preventDefault(),
     onKeyDown: e => {
       if (e.key !== 'Enter' && e.key !== ' ') return
       e.preventDefault()
@@ -206,13 +212,96 @@ function KeyButton({ label, title, onPress }) {
   }, label)
 }
 
+function PasteSheet({ t, onCancel, onSend }) {
+  const [text, setText] = useState('')
+  const ref = useRef(null)
+  useEffect(() => { ref.current?.focus() }, [])
+
+  const send = () => {
+    if (!text) return
+    onSend(text)
+    onCancel()
+  }
+
+  return h('div', {
+    style: {
+      position: 'fixed',
+      inset: 0,
+      zIndex: 1000,
+      background: 'rgba(0,0,0,.45)',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: 16,
+    },
+  },
+    h('div', {
+      style: {
+        width: 'min(440px, 100%)',
+        background: 'var(--dsw-alias-bg-overlay)',
+        border: '1px solid var(--dsw-alias-border-l1)',
+        borderRadius: 10,
+        padding: 16,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 10,
+        boxShadow: '0 12px 40px rgba(0,0,0,.35)',
+      },
+    },
+      h('div', { style: { fontSize: 14, fontWeight: 600 } }, t('pasteTitle')),
+      h('textarea', {
+        ref,
+        value: text,
+        autoFocus: true,
+        autoCapitalize: 'off',
+        autoCorrect: 'off',
+        spellCheck: false,
+        placeholder: t('pastePlaceholder'),
+        onChange: e => setText(e.target.value),
+        onPaste: e => {
+          const value = e.clipboardData?.getData('text') ?? ''
+          if (value) {
+            e.preventDefault()
+            setText(prev => prev + value)
+          }
+        },
+        style: {
+          height: 96,
+          resize: 'vertical',
+          padding: 8,
+          borderRadius: 6,
+          border: '1px solid var(--dsw-alias-border-l1)',
+          background: 'var(--dsw-alias-bg-l1)',
+          color: 'inherit',
+          fontFamily: 'inherit',
+          fontSize: 13,
+        },
+      }),
+      h('div', { style: { fontSize: 11, opacity: 0.65 } }, t('pasteHint')),
+      h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+        h('button', { style: styles.btn, onClick: onCancel }, t('cancel')),
+        h('button', {
+          style: {
+            ...styles.btnPrimary,
+            ...(!text ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+          },
+          disabled: !text,
+          onClick: send,
+        }, t('pasteSend')))))
+}
+
 /**
  * 快捷键条放在终端上方，不再和 iOS 输入辅助栏抢底部空间。
- * ^V 必须在 pointerdown 的同步栈里发起 readText。
+ * 触摸事件在根节点统一 preventDefault，避免 iOS 把焦点从 xterm 的
+ * textarea 移走；按钮只负责发序列，不再补 focus。
  */
-function KeyBar({ onKey, onPaste }) {
+export function KeyBar({ t, onKey, onPaste }) {
   const [hint, setHint] = useState('')
+  const [sheetOpen, setSheetOpen] = useState(false)
   const timer = useRef(0)
+  const rootRef = useRef(null)
+  const rowRef = useRef(null)
+  const dragRef = useRef(null)
   const showHint = useCallback(text => {
     setHint(text)
     clearTimeout(timer.current)
@@ -221,87 +310,186 @@ function KeyBar({ onKey, onPaste }) {
 
   useEffect(() => () => clearTimeout(timer.current), [])
 
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el) return undefined
+    const stop = e => e.preventDefault()
+    el.addEventListener('touchstart', stop, { passive: false })
+    el.addEventListener('touchend', stop, { passive: false })
+    return () => {
+      el.removeEventListener('touchstart', stop)
+      el.removeEventListener('touchend', stop)
+    }
+  }, [])
+
+  // 快捷键条可能比屏幕宽。原生滚动会被根节点的 touchstart preventDefault
+  // 拦住，所以这里用 pointer 拖动手动改 scrollLeft；拖动超过 6px 就不触发按键。
+  const onRowPointerDown = e => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    const row = rowRef.current
+    if (!row) return
+    dragRef.current = { id: e.pointerId, x: e.clientX, left: row.scrollLeft, moved: false }
+  }
+  const onRowPointerMove = e => {
+    const drag = dragRef.current
+    const row = rowRef.current
+    if (!drag || !row || drag.id !== e.pointerId) return
+    const dx = e.clientX - drag.x
+    if (!drag.moved && Math.abs(dx) > 6) drag.moved = true
+    if (!drag.moved) return
+    row.scrollLeft = drag.left - dx
+    e.preventDefault()
+  }
+  const onRowPointerEnd = () => { dragRef.current = null }
+
+  const fire = fn => {
+    if (dragRef.current?.moved) return
+    fn()
+  }
+
   const paste = () => {
     const read = navigator.clipboard?.readText?.()
     if (!read) {
-      showHint('长按终端选择粘贴，或用键盘粘贴')
+      setSheetOpen(true)
       return
     }
     read.then(text => {
       if (text) {
         onPaste(text)
       } else {
-        showHint('长按终端选择粘贴，或用键盘粘贴')
+        setSheetOpen(true)
       }
-    }).catch(() => showHint('长按终端选择粘贴，或用键盘粘贴'))
+    }).catch(() => setSheetOpen(true))
   }
 
-  return h('div', { style: styles.keyBar },
-    h('div', { style: styles.keyBarRow },
+  const bar = h('div', { key: 'bar', ref: rootRef, style: styles.keyBar },
+    h('div', {
+      ref: rowRef,
+      style: styles.keyBarRow,
+      onPointerDown: onRowPointerDown,
+      onPointerMove: onRowPointerMove,
+      onPointerUp: onRowPointerEnd,
+      onPointerCancel: onRowPointerEnd,
+    },
       KEYBAR_ITEMS.map(item => h(KeyButton, {
         key: item.label,
         label: item.label,
         title: item.title,
-        onPress: item.paste ? paste : () => onKey(item.seq),
+        onPress: item.paste ? () => fire(paste) : () => fire(() => onKey(item.seq)),
       }))),
     hint ? h('div', { style: styles.keyHint }, hint) : null)
+
+  // 面板放在快捷键条外面，避免根节点的 touchstart preventDefault
+  // 拦住 textarea 的长按和系统粘贴菜单。
+  return sheetOpen
+    ? [bar, h(PasteSheet, {
+        key: 'sheet',
+        t,
+        onCancel: () => setSheetOpen(false),
+        onSend: text => { onPaste(text); setSheetOpen(false) },
+      })]
+    : bar
 }
 
-function TerminalTab({ host, t, active, store, onStatus, keyboardOpen }) {
+export function TerminalTab({ scopeId, host, t, active, store, onStatus, keyboardOpen }) {
   const holderRef = useRef(null)
   const [scrolledUp, setScrolledUp] = useState(false)
   const [confirmChanged, setConfirmChanged] = useState(false)
-  const [session, setSession] = useState(() => store.get(host.id))
+  const [session, setSession] = useState(() => store.get(scopeId, host.id))
   const [, forceRender] = useState(0)
 
   const jumpToBottom = useCallback(() => {
-    store.get(host.id)?.term?.scrollToBottom()
+    store.get(scopeId, host.id)?.term?.scrollToBottom()
     setScrolledUp(false)
-  }, [store, host.id])
+  }, [store, scopeId, host.id])
 
   // xterm 没有 React 订阅；每 500ms 读一次滚动位置就够了。
   useEffect(() => {
     const id = setInterval(() => {
-      const term = store.get(host.id)?.term
+      const term = store.get(scopeId, host.id)?.term
       if (term) setScrolledUp(term.scrolledUp)
     }, 500)
     return () => clearInterval(id)
-  }, [store, host.id])
+  }, [store, scopeId, host.id])
 
   useEffect(() => {
-    const unsub = store.subscribe(hostId => {
-      if (hostId !== null && hostId !== host.id) return
-      setSession(store.get(host.id))
+    const unsub = store.subscribe((changedScope, changedHost) => {
+      if (changedScope !== null && (changedScope !== scopeId || changedHost !== host.id)) return
+      setSession(store.get(scopeId, host.id))
       forceRender(n => n + 1)
     })
     return unsub
-  }, [store, host.id])
+  }, [store, scopeId, host.id])
 
   useEffect(() => {
     const holder = holderRef.current
     if (!holder) return
-    const s = store.ensure(host, { onStatus })
+    const s = store.ensure(scopeId, host, { onStatus })
     setSession(s)
     if (s.term) s.term.attach(holder)
     if (active) {
-      requestAnimationFrame(() => {
-        s.term?.fit()
-        s.term?.focus()
-      })
+      requestAnimationFrame(() => s.term?.fit())
     }
     // 卸载时不关闭连接：会话在 Host 上，切走再回来只是重新 attach。
-  }, [store, host.id, active])
+  }, [store, scopeId, host.id, active])
+
+  // 点击切换键盘，滑动不改变键盘状态。
+  // touchstart 记录按下时 textarea 是否聚焦；touchend 只有位移小于 8px 才切换。
+  // 滑动交给 TerminalView 处理，这里不碰焦点。
+  useEffect(() => {
+    const holder = holderRef.current
+    const term = store.get(scopeId, host.id)?.term
+    if (!holder || !term) return undefined
+    let start = null
+    // 用 document capture：必须比 DSH dockkit pane 的焦点处理更早。
+    // 否则 touchstart 时 pane 已经抢走焦点，textarea 的聚焦状态就丢了。
+    const onStart = e => {
+      if (!holder.contains(e.target) || e.touches.length !== 1) { start = null; return }
+      const touch = e.touches[0]
+      const button = Boolean(e.target.closest?.('button'))
+      start = {
+        x: touch.clientX,
+        y: touch.clientY,
+        focused: document.activeElement === term.textarea,
+        button,
+        target: e.target,
+      }
+      // 不让 pane 在 touchstart 默认动作里拿到焦点；xterm 的监听仍会收到事件。
+      if (!button) e.preventDefault()
+    }
+    const onEnd = e => {
+      const s = start
+      start = null
+      if (!s || s.button || !e.changedTouches.length) return
+      if (!holder.contains(s.target)) return
+      const touch = e.changedTouches[0]
+      const dx = touch.clientX - s.x
+      const dy = touch.clientY - s.y
+      const moved = Math.hypot(dx, dy)
+      e.preventDefault()
+      e.stopPropagation()
+      if (moved > 8) return
+      if (s.focused) term.textarea?.blur()
+      else term.focus()
+    }
+    document.addEventListener('touchstart', onStart, { capture: true, passive: false })
+    document.addEventListener('touchend', onEnd, { capture: true, passive: false })
+    return () => {
+      document.removeEventListener('touchstart', onStart, { capture: true })
+      document.removeEventListener('touchend', onEnd, { capture: true })
+    }
+  }, [store, scopeId, host.id, session?.term])
 
   // 键盘弹出或收起会改变面板高度，重新 fit 并回到底部。
   useEffect(() => {
-    const term = store.get(host.id)?.term
+    const term = store.get(scopeId, host.id)?.term
     if (!term) return undefined
     const id = requestAnimationFrame(() => {
       term.scheduleFit()
       term.scrollToBottom()
     })
     return () => cancelAnimationFrame(id)
-  }, [store, host.id, keyboardOpen])
+  }, [store, scopeId, host.id, keyboardOpen])
 
   const acceptKey = async () => {
     if (!session?.pending) return
@@ -340,6 +528,9 @@ function TerminalTab({ host, t, active, store, onStatus, keyboardOpen }) {
     h('div', {
       ref: holderRef,
       className: 'dsh-ssh-xterm',
+      tabIndex: -1,
+      // 阻止点击终端时冒泡到 DSH 的右侧 pane，避免 pane 抢焦点导致键盘闪。
+      onClick: e => e.stopPropagation(),
       style: {
         flex: 1,
         minHeight: 0,
@@ -415,12 +606,16 @@ export function ConsolePanel({ t, store }) {
   const isTouch = coarse || narrow || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
 
   const [hosts, setHosts] = useState([])
-  const [tabs, setTabs] = useState(() => store.openTabs.map(tab => {
-    const alive = store.get(tab.hostId)
-    return { ...tab, status: alive && !alive.closed ? alive.status : 'closed' }
-  }))
-  const [activeTab, setActiveTab] = useState(() => store.activeTab)
-  useEffect(() => { store.setTabs(tabs, activeTab) }, [store, tabs, activeTab])
+  const rootScope = 'root'
+  const [tabs, setTabs] = useState(() => {
+    const scope = store.scopeState(rootScope)
+    return scope.openTabs.map(tab => {
+      const alive = store.get(rootScope, tab.hostId)
+      return { ...tab, status: alive && !alive.closed ? alive.status : 'closed' }
+    })
+  })
+  const [activeTab, setActiveTab] = useState(() => store.scopeState(rootScope).activeTab)
+  useEffect(() => { store.setTabs(rootScope, tabs, activeTab) }, [store, tabs, activeTab])
 
   const [editing, setEditing] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -449,7 +644,7 @@ export function ConsolePanel({ t, store }) {
     setTabs(prev => {
       const existing = prev.find(tab => tab.hostId === host.id)
       if (existing) return prev
-      const alive = store.get(host.id)
+      const alive = store.get(rootScope, host.id)
       return [...prev, {
         hostId: host.id,
         title: `${host.username}@${host.host}`,
@@ -460,7 +655,7 @@ export function ConsolePanel({ t, store }) {
   }, [store])
 
   const closeTab = useCallback(hostId => {
-    store.close(hostId)
+    store.close(rootScope, hostId)
     setTabs(prev => {
       const next = prev.filter(tab => tab.hostId !== hostId)
       if (activeTab === hostId) setActiveTab(next.length ? next[next.length - 1].hostId : null)
@@ -556,8 +751,9 @@ export function ConsolePanel({ t, store }) {
         : null,
       tabs.length > 0 && isTouch
         ? h(KeyBar, {
-            onKey: seq => { if (activeTab) store.key(activeTab, seq) },
-            onPaste: text => { if (activeTab) store.paste(activeTab, text) },
+            t,
+            onKey: seq => { if (activeTab) store.key(rootScope, activeTab, seq) },
+            onPaste: text => { if (activeTab) store.paste(rootScope, activeTab, text) },
           })
         : null,
       h('div', { style: styles.termArea },
@@ -574,6 +770,7 @@ export function ConsolePanel({ t, store }) {
                 key: tab.hostId,
                 style: { position: 'absolute', inset: 0, display: activeTab === tab.hostId ? 'flex' : 'none' },
               }, h(TerminalTab, {
+                scopeId: rootScope,
                 host: tabHost,
                 t,
                 store,

@@ -6,12 +6,13 @@
  */
 import { SessionStore } from './session-store.js'
 import { ConsolePanel } from './ui.js'
+import { SshSidebarBody, SshHeaderAction } from './sidebar.js'
 import { NavButton } from './icons.js'
 import { zh, en } from './locale.js'
 import { xtermCss } from './terminal.js'
 import { appCss } from './styles.js'
 
-export const inject = ['slots', 'locale']
+export const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs']
 
 export function apply(ctx) {
   const store = new SessionStore()
@@ -61,6 +62,47 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.locale.register('ssh-console', { zh, en }), 'ssh-console: locale')
   const t = ctx.locale.bind('ssh-console')
+
+  const TAB_ID = 'dsh-ssh-console'
+  const TAB_KIND = 'ssh'
+
+  // 每个 DSH 会话右侧的 SSH 标签。multiple:false 让同一面板只保留一个
+  // SSH 标签，重复打开时回到已有标签。
+  ctx.effect(() => ctx.sidebarRightTabs.register({
+    id: TAB_ID,
+    kind: TAB_KIND,
+    multiple: false,
+    priority: 'extension',
+    title: () => t('nav'),
+    guide: [{
+      id: 'new',
+      order: 30,
+      title: () => t('title'),
+      description: () => t('subtitle'),
+      icon: NavButton,
+    }],
+  }), 'ssh-console: right tab type')
+
+  ctx.effect(() => ctx.sidebarRight.registerCloseHandler(TAB_KIND, (sessionId) => {
+    store.closeScope(`session:${sessionId}`)
+  }), 'ssh-console: right tab close')
+
+  ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab',
+    key: TAB_ID,
+    locale: 'ssh-console',
+    inject: () => ({ store, t }),
+  }, SshSidebarBody))
+
+  ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+    name: 'conversation.session.header.actions',
+    id: 'ssh-console',
+    locale: 'ssh-console',
+    inject: (sessionId) => ({
+      open: () => ctx.sidebarRight.openTabIn(sessionId, TAB_KIND),
+      t,
+    }),
+  }, SshHeaderAction))
 
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',

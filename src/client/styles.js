@@ -194,6 +194,10 @@ export const styles = {
     gap: 4,
     overflowX: 'auto',
     scrollbarWidth: 'none',
+    // 横向拖动由 KeyBar 自己处理，避免 iOS 的原生滚动和焦点转移。
+    touchAction: 'none',
+    overscrollBehaviorX: 'contain',
+    WebkitOverflowScrolling: 'auto',
   },
   keyHint: {
     fontSize: 11,
@@ -296,7 +300,7 @@ export function keyBtnStyle() {
     WebkitUserSelect: 'none',
     WebkitTapHighlightColor: 'transparent',
     WebkitTouchCallout: 'none',
-    touchAction: 'manipulation',
+    touchAction: 'none',
   }
 }
 
@@ -304,5 +308,9 @@ export function keyBtnStyle() {
 export const appCss = `
 .dsh-ssh-xterm { height: 100%; width: 100%; min-height: 0; min-width: 0; }
 .dsh-ssh-xterm .xterm { height: 100%; }
-.dsh-ssh-xterm .xterm-viewport { background: transparent !important; }
+.dsh-ssh-xterm .xterm-viewport {
+  background: transparent !important;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
 `

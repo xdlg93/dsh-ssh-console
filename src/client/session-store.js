@@ -3,11 +3,17 @@
  *
  * SSH 连接和权威屏幕在 Host 的 SessionManager 里。这里只保存
  * sessionId、attachToken 和 xterm 视图；WebSocket 断了就重新 attach。
+ *
+ * 会话按 (scopeId, hostId) 两级存放：
+ *   root              左侧 DSH 插件面板
+ *   session:<id>      某个 DSH 会话右侧的 SSH 标签
+ * 同一个主机在左右两侧各有一条独立 Host 会话。
  */
 import { TerminalView, isDarkTheme } from './terminal.js'
 
 export const API = '/api/dsh-ssh'
 const SESSION_STORAGE_KEY = 'dsh-ssh-console.sessions'
+const SCOPE_SEP = '\u0000'
 
 /** 统一 REST 错误处理。 */
 export async function api(path, init) {
@@ -29,12 +35,30 @@ export async function api(path, init) {
 
 export class SessionStore {
   constructor() {
-    this.sessions = new Map()   // hostId -> session
+    this.sessions = new Map()   // scopeId + NUL + hostId -> session
+    this.scopes = new Map()     // scopeId -> { openTabs, activeTab }
     this.listeners = new Set()
-    this.openTabs = []
-    this.activeTab = null
-    this.restored = new Map()
+    this.restored = new Map()   // scopeId + NUL + hostId -> { sessionId, attachToken }
+    this.#ensureScope('root')
     this.#restore()
+  }
+
+  #key(scopeId, hostId) {
+    return `${scopeId}${SCOPE_SEP}${hostId}`
+  }
+
+  #ensureScope(scopeId) {
+    let scope = this.scopes.get(scopeId)
+    if (!scope) {
+      scope = { openTabs: [], activeTab: null }
+      this.scopes.set(scopeId, scope)
+    }
+    return scope
+  }
+
+  /** 左侧面板和右侧标签各自的标签页状态。 */
+  scopeState(scopeId) {
+    return this.#ensureScope(scopeId)
   }
 
   #restore() {
@@ -42,15 +66,30 @@ export class SessionStore {
       const raw = globalThis.sessionStorage?.getItem(SESSION_STORAGE_KEY)
       if (!raw) return
       const data = JSON.parse(raw)
-      if (Array.isArray(data?.sessions)) {
-        for (const item of data.sessions) {
-          if (item?.hostId && item?.sessionId && item?.attachToken) {
-            this.restored.set(item.hostId, item)
+
+      if (data?.version === 2 && data.scopes && typeof data.scopes === 'object') {
+        for (const [scopeId, state] of Object.entries(data.scopes)) {
+          const scope = this.#ensureScope(scopeId)
+          if (Array.isArray(state?.tabs)) scope.openTabs = state.tabs
+          scope.activeTab = state?.active ?? null
+          for (const item of state?.sessions ?? []) {
+            if (item?.hostId && item?.sessionId && item?.attachToken) {
+              this.restored.set(this.#key(scopeId, item.hostId), item)
+            }
           }
         }
+        return
       }
-      if (Array.isArray(data?.tabs)) this.openTabs = data.tabs
-      this.activeTab = data?.active ?? null
+
+      // 旧格式只有一个全局 scope，把它当作左侧面板。
+      const scope = this.#ensureScope('root')
+      if (Array.isArray(data?.tabs)) scope.openTabs = data.tabs
+      scope.activeTab = data?.active ?? null
+      for (const item of data?.sessions ?? []) {
+        if (item?.hostId && item?.sessionId && item?.attachToken) {
+          this.restored.set(this.#key('root', item.hostId), item)
+        }
+      }
     } catch {
       // sessionStorage 在隐私模式下可能不可用。
     }
@@ -58,28 +97,39 @@ export class SessionStore {
 
   #persist() {
     try {
-      const sessions = [...this.sessions.values()]
-        .filter(session => session.sessionId && session.attachToken)
-        .map(session => ({
+      const scopes = {}
+      for (const [scopeId, state] of this.scopes) {
+        scopes[scopeId] = {
+          sessions: [],
+          tabs: state.openTabs,
+          active: state.activeTab,
+        }
+      }
+      for (const session of this.sessions.values()) {
+        if (!session.sessionId || !session.attachToken) continue
+        const state = scopes[session.scopeId]
+          ?? (scopes[session.scopeId] = { sessions: [], tabs: [], active: null })
+        state.sessions.push({
           hostId: session.hostId,
           sessionId: session.sessionId,
           attachToken: session.attachToken,
-        }))
+        })
+      }
       globalThis.sessionStorage?.setItem(SESSION_STORAGE_KEY, JSON.stringify({
-        sessions,
-        tabs: this.openTabs,
-        active: this.activeTab,
+        version: 2,
+        scopes,
       }))
     } catch {
       // 存不下就算了，内存里的会话仍然可用。
     }
   }
 
-  setTabs(tabs, active) {
-    this.openTabs = tabs
-    this.activeTab = active
+  setTabs(scopeId, tabs, active) {
+    const scope = this.#ensureScope(scopeId)
+    scope.openTabs = tabs
+    scope.activeTab = active
     this.#persist()
-    for (const fn of this.listeners) fn(null)
+    for (const fn of this.listeners) fn(null, null)
   }
 
   subscribe(fn) {
@@ -87,38 +137,39 @@ export class SessionStore {
     return () => this.listeners.delete(fn)
   }
 
-  #notify(hostId) {
-    const session = hostId ? this.sessions.get(hostId) : null
+  #notify(scopeId, hostId) {
+    const session = scopeId && hostId ? this.sessions.get(this.#key(scopeId, hostId)) : null
     session?.hooks?.onStatus?.(session.status)
-    for (const fn of this.listeners) fn(hostId)
+    for (const fn of this.listeners) fn(scopeId, hostId)
   }
 
-  get(hostId) {
-    return this.sessions.get(hostId)
+  get(scopeId, hostId) {
+    return this.sessions.get(this.#key(scopeId, hostId))
   }
 
-  has(hostId) {
-    return this.sessions.has(hostId)
+  has(scopeId, hostId) {
+    return this.sessions.has(this.#key(scopeId, hostId))
   }
 
   /** 取一个会话对象。已有 sessionId 就 attach；没有就创建新会话。 */
-  ensure(host, hooks) {
-    const existing = this.sessions.get(host.id)
+  ensure(scopeId, host, hooks) {
+    const key = this.#key(scopeId, host.id)
+    const existing = this.sessions.get(key)
     if (existing) {
       existing.hooks = hooks
       if (!existing.ws && existing.sessionId && !existing.creating) this.#attach(existing)
       return existing
     }
 
-    const restored = this.restored.get(host.id)
-    const session = this.#newSession(host, hooks)
-    this.sessions.set(host.id, session)
+    const restored = this.restored.get(key)
+    const session = this.#newSession(scopeId, host, hooks)
+    this.sessions.set(key, session)
 
     if (restored) {
       session.sessionId = restored.sessionId
       session.attachToken = restored.attachToken
       session.status = 'detached'
-      this.restored.delete(host.id)
+      this.restored.delete(key)
       this.#attach(session)
     } else {
       this.#create(session)
@@ -126,8 +177,9 @@ export class SessionStore {
     return session
   }
 
-  #newSession(host, hooks) {
+  #newSession(scopeId, host, hooks) {
     const session = {
+      scopeId,
       hostId: host.id,
       host,
       hooks,
@@ -144,8 +196,8 @@ export class SessionStore {
       autoCreateTried: false,
     }
     session.term = new TerminalView({
-      onInput: data => this.input(host.id, data),
-      onResize: (cols, rows) => this.resize(host.id, cols, rows),
+      onInput: data => this.input(scopeId, host.id, data),
+      onResize: (cols, rows) => this.resize(scopeId, host.id, cols, rows),
       dark: isDarkTheme(),
     })
     return session
@@ -172,12 +224,12 @@ export class SessionStore {
       session.status = result.state === 'ready' ? 'connected' : 'connecting'
       session.closed = false
       this.#persist()
-      this.#notify(session.hostId)
+      this.#notify(session.scopeId, session.hostId)
       this.#attach(session)
     } catch (err) {
       session.status = 'error'
       session.message = err.message
-      this.#notify(session.hostId)
+      this.#notify(session.scopeId, session.hostId)
     } finally {
       session.creating = false
     }
@@ -199,7 +251,7 @@ export class SessionStore {
     ws.binaryType = 'arraybuffer'
     session.ws = ws
     session.status = 'connecting'
-    this.#notify(session.hostId)
+    this.#notify(session.scopeId, session.hostId)
 
     ws.onopen = () => {
       if (session.ws !== ws) return
@@ -228,7 +280,7 @@ export class SessionStore {
       if (session.ws !== ws) return
       if (session.status !== 'closed' && session.status !== 'error') {
         session.status = 'detached'
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
       }
     }
 
@@ -237,7 +289,7 @@ export class SessionStore {
       session.ws = null
       if (session.status !== 'closed' && session.status !== 'error') {
         session.status = 'detached'
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
       }
     }
   }
@@ -256,14 +308,14 @@ export class SessionStore {
       case 'attached':
         session.autoCreateTried = false
         session.status = msg.state === 'ready' ? 'connected' : (msg.state || 'connecting')
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
         break
 
       case 'snapshot':
         session.term?.reset()
         session.term?.write(String(msg.data ?? ''))
         if (Number.isInteger(msg.seq)) session.lastSeq = msg.seq
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
         break
 
       case 'hostkey':
@@ -273,26 +325,25 @@ export class SessionStore {
           changedFrom: msg.changedFrom,
         }
         session.status = 'hostkey'
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
         break
 
       case 'auth':
         session.pending = null
         session.status = 'auth'
-        session.term?.focus()
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
         break
 
       case 'ready':
         session.pending = null
         session.status = 'connected'
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
         break
 
       case 'trusted':
         session.pending = null
         session.status = 'connecting'
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
         break
 
       case 'closed':
@@ -303,7 +354,7 @@ export class SessionStore {
         session.attachToken = null
         session.lastSeq = null
         this.#persist()
-        this.#notify(session.hostId)
+        this.#notify(session.scopeId, session.hostId)
         break
 
       case 'error': {
@@ -316,7 +367,7 @@ export class SessionStore {
           session.attachToken = null
           session.lastSeq = null
           this.#persist()
-          this.#notify(session.hostId)
+          this.#notify(session.scopeId, session.hostId)
           // 刷新页面后 Host 上的旧会话可能已经过期。不要只显示
           // “已断开”让用户再点一次，直接建一条新会话回到密码提示。
           if (staleSession && !session.closed && !session.autoCreateTried) {
@@ -326,41 +377,37 @@ export class SessionStore {
         } else {
           session.status = 'error'
           session.message = msg.message ?? '出错了'
-          this.#notify(session.hostId)
+          this.#notify(session.scopeId, session.hostId)
         }
         break
       }
     }
   }
 
-  input(hostId, data) {
-    const session = this.sessions.get(hostId)
+  input(scopeId, hostId, data) {
+    const session = this.get(scopeId, hostId)
     const ws = session?.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) return
     ws.send(JSON.stringify({ type: 'input', data }))
   }
 
-  resize(hostId, cols, rows) {
-    const session = this.sessions.get(hostId)
+  resize(scopeId, hostId, cols, rows) {
+    const session = this.get(scopeId, hostId)
     const ws = session?.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) return
     ws.send(JSON.stringify({ type: 'resize', cols, rows }))
   }
 
-  /** 快捷键条的特殊键：交给 xterm 生成 onData。 */
-  key(hostId, sequence) {
-    const term = this.sessions.get(hostId)?.term
-    if (!term) return
-    term.input(sequence)
-    term.focus()
+  /** 快捷键条的特殊键：交给 xterm 生成 onData。不要抢焦点。 */
+  key(scopeId, hostId, sequence) {
+    const term = this.get(scopeId, hostId)?.term
+    if (term) term.input(sequence)
   }
 
-  /** 快捷键条的粘贴：xterm 负责 bracketed paste 和换行处理。 */
-  paste(hostId, text) {
-    const term = this.sessions.get(hostId)?.term
-    if (!term) return
-    term.paste(text)
-    term.focus()
+  /** 快捷键条的粘贴：xterm 负责 bracketed paste 和换行处理。不要抢焦点。 */
+  paste(scopeId, hostId, text) {
+    const term = this.get(scopeId, hostId)?.term
+    if (term) term.paste(text)
   }
 
   /** 信任指纹。会话继续用同一条 WebSocket，不销毁终端、不重连。 */
@@ -371,7 +418,7 @@ export class SessionStore {
       body: JSON.stringify({ fingerprint, confirm }),
     })
     session.pending = null
-    this.#notify(session.hostId)
+    this.#notify(session.scopeId, session.hostId)
   }
 
   /** 取消指纹确认：删掉 Host 上的半开会话，保留终端内容。 */
@@ -387,7 +434,7 @@ export class SessionStore {
     try { session.ws?.close() } catch {}
     session.ws = null
     this.#persist()
-    this.#notify(session.hostId)
+    this.#notify(session.scopeId, session.hostId)
     if (id) {
       try { await api(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }) } catch {}
     }
@@ -408,8 +455,8 @@ export class SessionStore {
   }
 
   /** 只断开浏览器这一侧，Host 上的 SSH 会话保留。 */
-  detach(hostId) {
-    const session = this.sessions.get(hostId)
+  detach(scopeId, hostId) {
+    const session = this.get(scopeId, hostId)
     if (!session) return
     const ws = session.ws
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -418,28 +465,40 @@ export class SessionStore {
     try { ws?.close() } catch {}
     session.ws = null
     if (session.status !== 'closed' && session.status !== 'error') session.status = 'detached'
-    this.#notify(hostId)
+    this.#notify(scopeId, hostId)
   }
 
   detachAll() {
-    for (const hostId of [...this.sessions.keys()]) this.detach(hostId)
+    for (const session of [...this.sessions.values()]) {
+      this.detach(session.scopeId, session.hostId)
+    }
   }
 
-  /** 关闭并删除会话。只有用户关标签或删主机时调用。 */
-  async close(hostId) {
-    const session = this.sessions.get(hostId)
+  /** 关闭并删除一个会话。只有用户关标签或删主机时调用。 */
+  async close(scopeId, hostId) {
+    const key = this.#key(scopeId, hostId)
+    const session = this.sessions.get(key)
     if (!session) return
     const id = session.sessionId
     session.closed = true
     try { session.ws?.close() } catch {}
     session.ws = null
     session.term?.dispose()
-    this.sessions.delete(hostId)
+    this.sessions.delete(key)
     this.#persist()
-    this.#notify(hostId)
+    this.#notify(scopeId, hostId)
     if (id) {
       try { await api(`/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }) } catch {}
     }
+  }
+
+  /** 关闭右侧标签时，把它 scope 下的会话全部删掉。 */
+  closeScope(scopeId) {
+    for (const session of [...this.sessions.values()]) {
+      if (session.scopeId === scopeId) void this.close(scopeId, session.hostId)
+    }
+    this.scopes.delete(scopeId)
+    this.#persist()
   }
 
   /** 页面回到前台：把没有 WebSocket 的会话重新接上。 */
