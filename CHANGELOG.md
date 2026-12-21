@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.7
+
+Terminal appearance themes, DSH font following, and a thinner scrollbar.
+
+### Added
+
+- Five terminal themes: **Follow DSH**, **Classic**, **Soft**, **Vivid**, and
+  **High contrast**. Each has separate light and dark palettes covering the
+  default foreground/background, cursor, selection, and all 16 ANSI colors.
+- A shared **Appearance** sheet in the left plugin panel and the right SSH tab.
+  Selecting a theme previews it immediately, persists it in `localStorage`, and
+  applies it to every terminal.
+- Terminal font size and font family now follow the DSH terminal settings
+  (`--dsh-terminal-font-size`, `--dsh-font-family-terminal`) instead of a
+  hardcoded 13px. Changes in DSH settings update live and refit the terminal.
+
+### Changed
+
+- The default theme is **Follow DSH**: background and foreground come from the
+  DSH theme tokens; switching DSH light/dark updates the terminal immediately.
+- The xterm scrollbar now matches the DSH style: 5px wide, 999px rounded
+  slider, themed scrollbar tokens, 1px inset.
+
+### Fixed
+
+- The scrollbar no longer collapses to a 5px-tall track when styling is
+  applied; xterm keeps control of the track height.
+
 ## 0.1.6
 
 Per-session SSH tabs in the right sidebar and mobile input fixes.
