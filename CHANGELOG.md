@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.8
+
+Mobile panel fixes for the SSH console.
+
+### Fixed
+
+- Expanding the collapsed left SSH panel no longer crashes the main slot with
+  React error #310. `AppearanceButton` is rendered as a component instead of
+  being called as a function, so its hooks no longer change the parent's hook
+  order when `collapsed` flips.
+- Expanding the mobile host list no longer squeezes the terminal from 346px to
+  150px and sends a PTY resize. The list is now an absolute overlay with a
+  44px flow spacer, so the terminal width stays stable.
+- Selecting a host on mobile now collapses the overlay automatically, returning
+  the terminal to full width.
+- Because the terminal no longer resizes on expand, the remote shell no longer
+  redraws its prompt and adds an extra `xdl@host:~/...` line on every expand.
+
 ## 0.1.7
 
 Terminal appearance themes, DSH font following, and a thinner scrollbar.
