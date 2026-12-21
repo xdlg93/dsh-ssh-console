@@ -699,6 +699,7 @@ export function ConsolePanel({ t, store }) {
   const [error, setError] = useState('')
   const [collapsed, setCollapsed] = useState(narrow)
   const [userToggled, setUserToggled] = useState(false)
+  const overlaySidebar = narrow && !collapsed
   useEffect(() => {
     if (!userToggled) setCollapsed(narrow)
   }, [narrow, userToggled])
@@ -729,7 +730,12 @@ export function ConsolePanel({ t, store }) {
       }]
     })
     setActiveTab(host.id)
-  }, [store])
+    // 移动端主机列表是覆盖层，选完主机就收起，避免终端宽度反复变化。
+    if (narrow) {
+      setUserToggled(true)
+      setCollapsed(true)
+    }
+  }, [store, narrow])
 
   const closeTab = useCallback(hostId => {
     store.close(rootScope, hostId)
@@ -765,16 +771,32 @@ export function ConsolePanel({ t, store }) {
     ref: pageRef,
     style: {
       ...styles.page,
+      position: 'relative',
       ...(panelHeight ? { height: `${panelHeight}px` } : {}),
     },
   },
-    h('div', { style: { ...styles.sidebar, ...(collapsed ? styles.sidebarCollapsed : {}) } },
+    h('div', {
+      style: {
+        ...styles.sidebar,
+        ...(collapsed ? styles.sidebarCollapsed : {}),
+        ...(overlaySidebar
+          ? {
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              bottom: 0,
+              zIndex: 10,
+              boxShadow: '2px 0 12px rgba(0, 0, 0, 0.18)',
+            }
+          : {}),
+      },
+    },
       h('div', { style: { ...styles.sidebarHead, ...(collapsed ? styles.sidebarHeadCollapsed : {}) } },
         collapsed
           ? null
           : h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('title')),
         h('div', { style: { display: 'flex', gap: 4, flex: '0 0 auto' } },
-          collapsed ? null : AppearanceButton({ t }),
+          collapsed ? null : h(AppearanceButton, { t }),
           collapsed ? null : h('button', {
             style: styles.headBtn,
             title: t('add'),
@@ -812,6 +834,7 @@ export function ConsolePanel({ t, store }) {
                     onEdit: () => setEditing(host),
                     onRemove: () => removeHost(host),
                   })))),
+    overlaySidebar ? h('div', { key: 'overlay-spacer', style: { flex: '0 0 44px', width: 44 } }) : null,
     h('div', { style: styles.main },
       tabs.length > 0
         ? h('div', { style: styles.tabBar },

@@ -103,7 +103,7 @@ export function SshSidebarBody({ sessionId, store, t }) {
           ? h('option', { value: '' }, t('empty'))
           : hosts.map(host => h('option', { key: host.id, value: host.id },
               `${host.name} (${host.username}@${host.host})`))),
-      AppearanceButton({ t }),
+      h(AppearanceButton, { t }),
       h('button', {
         type: 'button',
         style: styles.headBtn,
