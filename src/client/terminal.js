@@ -7,49 +7,9 @@
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import xtermCss from '@xterm/xterm/css/xterm.css'
+import { getAppearance, resolveTheme, resolveFont, subscribeAppearance, isDarkTheme } from './appearance.js'
 
-export { xtermCss }
-
-const PALETTE_DARK = [
-  '#1e1e1e', '#f14c4c', '#3fbf7f', '#e0c341', '#4b8fe0', '#c678dd', '#3fbcd6', '#d8d8d8',
-  '#7a7a7a', '#ff6b6b', '#5fe08f', '#ffd93d', '#6ba8ff', '#e08ff0', '#5fd0e8', '#ffffff',
-]
-const PALETTE_LIGHT = [
-  '#1f2328', '#c62828', '#1b7f4b', '#8a6100', '#1a5fb4', '#7b3fa0', '#0b6e8c', '#3d444d',
-  '#6e7781', '#d1242f', '#1a7f37', '#9a6700', '#0969da', '#8250df', '#1b7c83', '#57606a',
-]
-
-/** 当前主题是深色还是浅色。DSH 用 body[data-ds-dark-theme] 标记。 */
-export function isDarkTheme() {
-  return document.body?.hasAttribute('data-ds-dark-theme') ?? false
-}
-
-function themeFor(dark) {
-  const palette = dark ? PALETTE_DARK : PALETTE_LIGHT
-  return {
-    background: dark ? '#1e1e1e' : '#fbfbfc',
-    foreground: dark ? '#e6e6e6' : '#1f2328',
-    cursor: dark ? '#e6e6e6' : '#1f2328',
-    cursorAccent: dark ? '#1e1e1e' : '#fbfbfc',
-    selectionBackground: dark ? '#2f4a6d' : '#b6d7ff',
-    black: palette[0],
-    red: palette[1],
-    green: palette[2],
-    yellow: palette[3],
-    blue: palette[4],
-    magenta: palette[5],
-    cyan: palette[6],
-    white: palette[7],
-    brightBlack: palette[8],
-    brightRed: palette[9],
-    brightGreen: palette[10],
-    brightYellow: palette[11],
-    brightBlue: palette[12],
-    brightMagenta: palette[13],
-    brightCyan: palette[14],
-    brightWhite: palette[15],
-  }
-}
+export { xtermCss, isDarkTheme }
 
 export class TerminalView {
   constructor({ onInput, onResize, dark = isDarkTheme() } = {}) {
@@ -64,19 +24,21 @@ export class TerminalView {
     this.touch = null
     this.touchBound = false
 
+    const font = resolveFont()
     this.term = new Terminal({
       cols: 120,
       rows: 30,
       scrollback: 2000,
       allowProposedApi: true,
       cursorBlink: true,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-      fontSize: 13,
+      fontFamily: font.fontFamily,
+      fontSize: font.fontSize,
       lineHeight: 1.2,
       // 触摸滚动按行调用 scrollLines；用短动画抹平行间跳变。
       smoothScrollDuration: 100,
-      theme: themeFor(dark),
+      theme: resolveTheme(getAppearance().theme, dark),
     })
+    this.unsubscribeAppearance = subscribeAppearance(() => this.applyAppearance())
     this.fitAddon = new FitAddon()
     this.term.loadAddon(this.fitAddon)
     this.term.onData(data => this.onInput?.(data))
@@ -244,9 +206,20 @@ export class TerminalView {
     return this.term.rows
   }
 
-  setTheme(dark) {
+  applyAppearance(dark = isDarkTheme()) {
+    if (this.disposed) return
     this.dark = dark
-    if (!this.disposed) this.term.options.theme = themeFor(dark)
+    this.term.options.theme = resolveTheme(getAppearance().theme, dark)
+    const { fontSize, fontFamily } = resolveFont()
+    if (this.term.options.fontSize !== fontSize || this.term.options.fontFamily !== fontFamily) {
+      this.term.options.fontSize = fontSize
+      this.term.options.fontFamily = fontFamily
+      this.scheduleFit()
+    }
+  }
+
+  setTheme(dark) {
+    this.applyAppearance(dark)
   }
 
   dispose() {

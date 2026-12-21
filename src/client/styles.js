@@ -313,4 +313,30 @@ export const appCss = `
   touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }
+/* xterm 用自绘滚动条，默认 14px。这里对齐 DSH 的 5px 圆角滑块。 */
+.dsh-ssh-xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 5px !important;
+  right: 1px !important;
+}
+.dsh-ssh-xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 5px !important;
+  border-radius: 999px !important;
+  background: var(--dsw-alias-scrollbar-bg-l1, var(--dsw-alias-border-l1)) !important;
+  background-clip: content-box !important;
+}
+.dsh-ssh-xterm .xterm-scrollable-element > .scrollbar.horizontal {
+  height: 5px !important;
+  bottom: 1px !important;
+}
+.dsh-ssh-xterm .xterm-scrollable-element > .scrollbar.horizontal > .slider {
+  height: 5px !important;
+  border-radius: 999px !important;
+  background: var(--dsw-alias-scrollbar-bg-l1, var(--dsw-alias-border-l1)) !important;
+  background-clip: content-box !important;
+}
+.dsh-ssh-xterm .xterm-scrollable-element > .scrollbar > .slider:hover,
+.dsh-ssh-xterm .xterm-scrollable-element > .scrollbar > .slider.active {
+  background: var(--dsw-alias-scrollbar-hover-l1, var(--dsw-alias-border-l2)) !important;
+  background-clip: content-box !important;
+}
 `

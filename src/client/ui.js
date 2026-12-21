@@ -6,7 +6,8 @@
  */
 import { h, useState, useEffect, useRef, useCallback } from './runtime.js'
 import { styles, keyBtnStyle } from './styles.js'
-import { IconPlus, IconEdit, IconTrash, IconCollapse, IconExpand } from './icons.js'
+import { IconPlus, IconEdit, IconTrash, IconCollapse, IconExpand, IconPalette } from './icons.js'
+import { THEMES, getAppearance, setAppearance, subscribeAppearance } from './appearance.js'
 import { api } from './session-store.js'
 
 /** iOS 输入辅助条大约 44px，网页读不到真实高度。 */
@@ -598,6 +599,82 @@ export function TerminalTab({ scopeId, host, t, active, store, onStatus, keyboar
       : null)
 }
 
+export function AppearanceButton({ t }) {
+  const [open, setOpen] = useState(false)
+  return [
+    h('button', {
+      key: 'appearance',
+      type: 'button',
+      style: styles.headBtn,
+      title: t('appearance'),
+      'aria-label': t('appearance'),
+      onClick: () => setOpen(true),
+    }, IconPalette(16)),
+    open ? h(AppearanceSheet, { key: 'appearance-sheet', t, onClose: () => setOpen(false) }) : null,
+  ]
+}
+
+function AppearanceSheet({ t, onClose }) {
+  const [theme, setTheme] = useState(() => getAppearance().theme)
+  useEffect(() => subscribeAppearance(next => setTheme(next.theme)), [])
+  const choose = id => {
+    setAppearance({ theme: id })
+    setTheme(id)
+  }
+  return h('div', {
+    style: { ...styles.modalMask, position: 'fixed', zIndex: 1000 },
+    onClick: onClose,
+  },
+    h('div', {
+      style: { ...styles.modal, width: 360, maxWidth: 'calc(100vw - 32px)' },
+      onClick: e => e.stopPropagation(),
+    },
+      h('div', { style: { fontSize: 14, fontWeight: 600 } }, t('appearanceTitle')),
+      h('div', { style: { fontSize: 11, opacity: 0.7, lineHeight: 1.5 } }, t('appearanceHint')),
+      h('div', { style: { display: 'grid', gap: 6 } },
+        THEMES.map(item => {
+          const selected = item.id === theme
+          return h('button', {
+            key: item.id,
+            type: 'button',
+            onClick: () => choose(item.id),
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              padding: '8px 10px',
+              borderRadius: 8,
+              cursor: 'pointer',
+              border: `1px solid ${selected ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l1)'}`,
+              background: selected ? 'var(--dsw-alias-appearance-selected-fill)' : 'transparent',
+              color: 'inherit',
+              fontFamily: 'inherit',
+              fontSize: 12,
+              textAlign: 'left',
+            },
+          },
+            h('span', { style: { display: 'inline-flex', gap: 3 } },
+              h('span', {
+                style: {
+                  width: 12, height: 12, borderRadius: 3,
+                  background: item.preview.light,
+                  border: '1px solid var(--dsw-alias-border-l1)',
+                },
+              }),
+              h('span', {
+                style: {
+                  width: 12, height: 12, borderRadius: 3,
+                  background: item.preview.dark,
+                  border: '1px solid var(--dsw-alias-border-l1)',
+                },
+              })),
+            h('span', { style: { flex: 1 } }, t(item.labelKey)),
+            selected ? h('span', { style: { fontSize: 11, opacity: 0.7 } }, '✓') : null)
+        })),
+      h('div', { style: styles.modalActions },
+        h('button', { style: styles.btn, onClick: onClose }, t('close')))))
+}
+
 export function ConsolePanel({ t, store }) {
   const pageRef = useRef(null)
   const { height: panelHeight, keyboardOpen } = usePanelHeight(pageRef)
@@ -697,6 +774,7 @@ export function ConsolePanel({ t, store }) {
           ? null
           : h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, t('title')),
         h('div', { style: { display: 'flex', gap: 4, flex: '0 0 auto' } },
+          collapsed ? null : AppearanceButton({ t }),
           collapsed ? null : h('button', {
             style: styles.headBtn,
             title: t('add'),

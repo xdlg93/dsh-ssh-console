@@ -20,6 +20,7 @@ export const IconEdit = size => icon(['M12 20h9', 'M16.5 3.5a2.1 2.1 0 013 3L7 1
 export const IconTrash = size => icon(['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6', 'M10 11v6', 'M14 11v6'], size)
 export const IconCollapse = size => icon(['M15 6l-6 6 6 6'], size)
 export const IconExpand = size => icon(['M9 6l6 6-6 6'], size)
+export const IconPalette = size => icon(['M12 3a9 9 0 100 18h1.5a2.5 2.5 0 000-5H12a2 2 0 010-4h4a5 5 0 000-9z', 'M7 10h.01', 'M9 6h.01', 'M14 6h.01'], size)
 
 /**
  * 侧栏入口。

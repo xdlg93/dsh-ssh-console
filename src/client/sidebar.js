@@ -5,7 +5,7 @@
  * 和 DSH 自带的 terminal 标签并存。
  */
 import { h, useState, useEffect, useCallback, useRef } from './runtime.js'
-import { TerminalTab, KeyBar, HostDialog, usePanelHeight, useMediaQuery } from './ui.js'
+import { TerminalTab, KeyBar, HostDialog, AppearanceButton, usePanelHeight, useMediaQuery } from './ui.js'
 import { styles } from './styles.js'
 import { api } from './session-store.js'
 import { IconPlus, NavButton } from './icons.js'
@@ -103,6 +103,7 @@ export function SshSidebarBody({ sessionId, store, t }) {
           ? h('option', { value: '' }, t('empty'))
           : hosts.map(host => h('option', { key: host.id, value: host.id },
               `${host.name} (${host.username}@${host.host})`))),
+      AppearanceButton({ t }),
       h('button', {
         type: 'button',
         style: styles.headBtn,
