@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.1.6
+
+Per-session SSH tabs in the right sidebar and mobile input fixes.
+
+### Added
+
+- Every DSH session now has an **SSH terminals** action in its header and an
+  `ssh` tab type in the right sidebar. The tab opens the SSH console for that
+  DSH session and coexists with the built-in `bash` terminal.
+- Session state is scoped by `(scopeId, hostId)`: the left plugin panel uses
+  `root`, the right tab uses `session:<dshSessionId>`. Opening the same host in
+  both places creates two independent Host sessions.
+- Closing the right SSH tab deletes only that scope's sessions; the left panel
+  is unaffected.
+- `sessionStorage` format version 2 stores sessions, tabs, and the active tab
+  per scope, with a migration path for the old single-scope format.
+- A real `PasteSheet` fallback when `navigator.clipboard.readText()` is
+  refused: a focused textarea accepts the system paste menu, then sends the
+  text to the terminal.
+
+### Changed
+
+- Mobile terminal input now distinguishes tap from drag at the document capture
+  phase. A tap toggles the soft keyboard; a drag scrolls and leaves the keyboard
+  state unchanged.
+- Terminal touch scrolling uses `scrollLines` with a short smooth animation
+  instead of jumping a whole line at a time.
+- The terminal holder is a `tabindex="-1"` control so the DSH right-sidebar
+  focus manager no longer treats a terminal press as a pane press and steals
+  focus from the xterm textarea.
+
+### Fixed
+
+- The right SSH tab no longer loses the keyboard when scrolling, and tapping
+  the terminal no longer leaves focus on the dockkit pane.
+- The left plugin panel no longer relies on programmatic focus to open the
+  keyboard; the first tap focuses the terminal inside the user gesture.
+- The touch keybar can be dragged horizontally when the keys overflow, without
+  firing a key press.
+
+### Known issues
+
+- Real iPhone Air Safari keyboard and clipboard-permission behavior still needs
+  a device check. Desktop, 390x844, and 844x390 viewports are covered.
+
 ## 0.1.5
 
 xterm.js client and a responsive terminal layout.
