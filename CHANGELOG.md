@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.1.9
+
+Private key login stored in DSH credentials, with copyable key setup commands.
+
+### Added
+
+- Per-host authentication choice: password or private key. Existing hosts keep
+  password auth unchanged.
+- Private keys are validated and stored as `dsh-ssh-console/<hostId>` grant
+  records in DSH credentials. They are never written to the plugin data
+  directory and never returned by the Host API.
+- Supported key formats: OpenSSH, RSA/EC PEM, and PuTTY PPK v2. Keys with a
+  passphrase, PKCS#8, and PPK v3 are rejected with a conversion hint.
+- The host dialog shows the derived public key and SHA256 fingerprint with copy
+  buttons, so the key can be added to the target's `authorized_keys`.
+- Private-key mode shows copyable bash commands: idempotent key generation, an
+  optional `id_ed25519_dsh` key, showing the private key, and adding the public
+  key locally or through `ssh-copy-id`.
+- Hosts with a saved key show a **Private key saved** hint under the private
+  key field.
+
+### Security
+
+- The generated `ssh-copy-id` target is single-quoted and escaped, so a host or
+  username containing shell metacharacters cannot inject a second command.
+- The private key string is cleared from `SshSession` options after
+  authentication and on close.
+- The Host API strips `credentialKey` from host responses; only public key
+  metadata is returned.
+
+### Changed
+
+- Host records now carry `authType` and optional `keyMeta`; old records without
+  `authType` continue to use password auth.
+- `SessionManager` reads the private key from DSH credentials before creating
+  the SSH session; `ssh2` performs public-key authentication.
+
+### Known issues
+
+- DSH credentials has no per-plugin ACL and stores records unencrypted. Use
+  trusted plugins only, protect backups, and prefer a dedicated OS user or
+  `DSH_HOME` for sensitive keys. See the security review notes.
+- No passphrase, keyboard-interactive/2FA, SFTP, or port forwarding.
+- Real iPhone Air Safari keyboard and clipboard behavior still needs a device
+  check.
+
 ## 0.1.8
 
 Mobile panel fixes for the SSH console.
