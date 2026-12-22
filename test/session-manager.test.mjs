@@ -93,7 +93,7 @@ class FakeWs {
   }
 }
 
-function makeManager(overrides = {}) {
+function makeManager(overrides = {}, options = {}) {
   FakeSsh.instances = []
   const known = {}
   const store = {
@@ -117,6 +117,7 @@ function makeManager(overrides = {}) {
     },
     logger: { info() {}, warn() {}, error() {} },
     createSshSession: opts => new FakeSsh(opts),
+    credentials: options.credentials,
     createScreen: () => {
       lastScreen = new FakeScreen()
       return lastScreen
@@ -363,4 +364,31 @@ test('rejects trust when the session is not waiting for a host key', () => {
   )
   manager.close(created.sessionId, 'test')
   manager.dispose()
+})
+
+
+test('uses the private key from credentials for key hosts', async () => {
+  const credentials = {
+    async readRecord() {
+      return { kind: 'grant', payload: { version: 1, privateKey: 'TEST-PRIVATE-KEY' } }
+    },
+  }
+  const { manager } = makeManager({}, { credentials: () => credentials })
+  const keyHost = { ...host, id: 'hkey', authType: 'key', credentialKey: 'dsh-ssh-console/hkey' }
+  manager.create({ host: keyHost, cols: 80, rows: 24 })
+  await new Promise(resolve => setImmediate(resolve))
+  const ssh = FakeSsh.instances.at(-1)
+  assert.ok(ssh)
+  assert.equal(ssh.opts.authType, 'key')
+  assert.equal(ssh.opts.privateKey, 'TEST-PRIVATE-KEY')
+})
+
+test('closes a key host when credentials has no key', async () => {
+  const credentials = { async readRecord() { return undefined } }
+  const { manager } = makeManager({}, { credentials: () => credentials })
+  const keyHost = { ...host, id: 'hkey', authType: 'key', credentialKey: 'dsh-ssh-console/hkey' }
+  manager.create({ host: keyHost, cols: 80, rows: 24 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(FakeSsh.instances.length, 0)
+  assert.equal(manager.list().length, 0)
 })

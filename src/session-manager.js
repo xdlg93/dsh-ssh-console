@@ -9,6 +9,7 @@ import crypto from 'node:crypto'
 import { SshSession } from './session.js'
 import { HeadlessScreen } from './headless-screen.js'
 import { OutputRing } from './output-ring.js'
+import { readPrivateKey } from './credentials.js'
 
 const WS_OPEN = 1
 const HIGH_WATER = 1024 * 1024
@@ -51,6 +52,7 @@ export class SessionManager {
   #logger
   #createSshSession
   #createScreen
+  #credentials
   #sessions = new Map()
   #idleTimer = null
   #now
@@ -61,6 +63,7 @@ export class SessionManager {
     logger = console,
     createSshSession,
     createScreen,
+    credentials,
     now = Date.now,
   } = {}) {
     if (!store) throw new Error('SessionManager 需要 store')
@@ -80,6 +83,7 @@ export class SessionManager {
     }
     this.#createSshSession = createSshSession ?? (opts => new SshSession(opts))
     this.#createScreen = createScreen ?? (opts => new HeadlessScreen(opts))
+    this.#credentials = credentials ?? (() => undefined)
 
     if (this.#config.idleTimeoutMinutes > 0) {
       this.#idleTimer = setInterval(() => this.#sweepIdle(), IDLE_TICK_MS)
@@ -141,7 +145,7 @@ export class SessionManager {
     }, 60_000)
     session.attachTimer.unref?.()
     this.#log('info', 'session created', session)
-    this.#startSsh(session)
+    void this.#startSsh(session)
     return { sessionId: id, attachToken, state: session.state.kind }
   }
 
@@ -319,7 +323,7 @@ export class SessionManager {
     session.passwordBuf = ''
     this.#sendJson(session, { type: 'trusted' })
     this.#log('warn', 'host key trusted', session)
-    this.#startSsh(session)
+    void this.#startSsh(session)
   }
 
   /** 关闭会话。幂等。 */
@@ -386,13 +390,24 @@ export class SessionManager {
     this.closeAll()
   }
 
-  #startSsh(session) {
+  async #startSsh(session) {
     let ssh
     try {
+      let privateKey
+      if (session.host.authType === 'key') {
+        const credentials = this.#credentials()
+        if (!credentials) {
+          throw new ManagerError('DSH 凭据服务不可用', 503, 'CREDENTIALS_UNAVAILABLE')
+        }
+        privateKey = await readPrivateKey(credentials, session.host.id)
+        if (session.closed || session.closing) return
+      }
       ssh = this.#createSshSession({
         host: session.host.host,
         port: session.host.port,
         username: session.host.username,
+        authType: session.host.authType ?? 'password',
+        privateKey,
         cols: session.cols,
         rows: session.rows,
         knownHosts: this.#store.knownHosts?.() ?? {},
@@ -404,7 +419,11 @@ export class SessionManager {
       ssh.connect()
     } catch (err) {
       this.#log('error', `ssh start failed: ${err.message}`, session)
-      this.#sendJson(session, { type: 'error', code: 'SSH_START_FAILED', message: err.message })
+      this.#sendJson(session, {
+        type: 'error',
+        code: err?.code ?? 'SSH_START_FAILED',
+        message: err.message,
+      })
       this.close(session.id, err.message)
     }
   }

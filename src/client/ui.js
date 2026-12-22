@@ -131,25 +131,100 @@ function HostRow({ host, active, t, onOpen, onEdit, onRemove }) {
 }
 
 export function HostDialog({ t, initial, onCancel, onSubmit }) {
-  const [form, setForm] = useState(initial ?? { name: '', host: '', port: 22, username: '' })
+  const [form, setForm] = useState(() => ({
+    name: initial?.name ?? '',
+    host: initial?.host ?? '',
+    port: initial?.port ?? 22,
+    username: initial?.username ?? '',
+    authType: initial?.authType === 'key' ? 'key' : 'password',
+    privateKey: '',
+    keyMeta: initial?.keyMeta ?? null,
+  }))
   const [error, setError] = useState('')
+  const [copied, setCopied] = useState('')
   const firstRef = useRef(null)
 
   useEffect(() => { firstRef.current?.focus() }, [])
 
+  const copy = async (kind, text) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(kind)
+      setTimeout(() => setCopied(''), 1500)
+    } catch {
+      setError(t('copyFailed'))
+    }
+  }
+
   const submit = async () => {
     setError('')
     try {
-      await onSubmit({
+      const payload = {
         name: form.name,
         host: form.host,
         port: Number(form.port) || 22,
         username: form.username,
-      })
+        authType: form.authType,
+      }
+      if (form.authType === 'key') {
+        const privateKey = form.privateKey.trim()
+        if (privateKey) payload.privateKey = privateKey
+        else if (!form.keyMeta) throw new Error(t('privateKeyRequired'))
+      }
+      await onSubmit(payload)
     } catch (err) {
       setError(err.message)
     }
   }
+
+  const localTarget = ['127.0.0.1', 'localhost', '::1'].includes(form.host)
+  const target = form.host
+    ? `${form.username || 'user'}@${form.host}`
+    : 'user@host'
+  const targetArg = form.host ? `'${target.replace(/'/g, "'\\''")}'` : 'user@host'
+  const port = Number(form.port) || 22
+  const authorizeCommand = localTarget
+    ? 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
+    : `ssh-copy-id${port === 22 ? '' : ` -p ${port}`} -i ~/.ssh/id_ed25519.pub ${targetArg}`
+
+  const commandStep = (id, title, command, hint) => h('div', {
+    key: id,
+    style: { display: 'flex', flexDirection: 'column', gap: 5 },
+  },
+    h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+        h('span', { style: { fontSize: 12, fontWeight: 600 } }, title),
+        h('span', {
+          style: {
+            fontSize: 10,
+            opacity: 0.6,
+            border: '1px solid var(--dsw-alias-border-l1)',
+            borderRadius: 4,
+            padding: '0 4px',
+            lineHeight: '16px',
+          },
+        }, 'bash')),
+      h('button', {
+        style: styles.btn,
+        type: 'button',
+        onClick: () => copy(id, command),
+      }, copied === id ? t('copied') : t('copy'))),
+    h('code', {
+      style: {
+        display: 'block',
+        boxSizing: 'border-box',
+        fontSize: 11,
+        lineHeight: 1.55,
+        padding: '8px 10px',
+        border: '1px solid var(--dsw-alias-border-l1)',
+        borderRadius: 8,
+        background: 'var(--dsw-alias-bg-l1)',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-all',
+      },
+    }, command),
+    hint ? h('div', { style: { fontSize: 11, opacity: 0.65, lineHeight: 1.5 } }, hint) : null)
 
   const field = (label, key, extra = {}) => h('label', { style: styles.field },
     h('span', null, label),
@@ -162,12 +237,90 @@ export function HostDialog({ t, initial, onCancel, onSubmit }) {
     }))
 
   return h('div', { style: styles.modalMask, onMouseDown: e => { if (e.target === e.currentTarget) onCancel() } },
-    h('div', { style: styles.modal },
+    h('div', { style: { ...styles.modal, maxHeight: 'calc(100vh - 32px)', overflowY: 'auto' } },
       h('div', { style: { fontSize: 14, fontWeight: 600 } }, initial ? t('edit') : t('add')),
       field(t('name'), 'name', { ref: firstRef, placeholder: t('namePlaceholder') }),
       field(t('host'), 'host', { placeholder: t('hostPlaceholder') }),
       field(t('port'), 'port'),
       field(t('username'), 'username'),
+      h('label', { style: styles.field },
+        h('span', null, t('authType')),
+        h('select', {
+          style: styles.input,
+          value: form.authType,
+          onChange: e => setForm(f => ({ ...f, authType: e.target.value })),
+        },
+          h('option', { value: 'password' }, t('authPassword')),
+          h('option', { value: 'key' }, t('authKey')))),
+      form.authType === 'key'
+        ? h('div', { style: { ...styles.field, gap: 8 } },
+            h('div', { style: { fontSize: 12, fontWeight: 600 } }, t('keySetupTitle')),
+            h('div', { style: { fontSize: 11, opacity: 0.65, lineHeight: 1.5 } }, t('keySetupHint')),
+            commandStep('keygen', t('keyStepGenerate'), 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && { [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -C "dsh-ssh-console"; }', t('keyStepGenerateHint')),
+            commandStep('keynew', t('keyStepNew'), 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_dsh -C "dsh-ssh-console"', t('keyStepNewHint')),
+            commandStep('keycat', t('keyStepShow'), 'cat ~/.ssh/id_ed25519', t('keyStepShowHint')),
+            commandStep('keyauth', t('keyStepAuthorize'), authorizeCommand, localTarget ? t('keyLocalAuthorizeHint') : t('keyRemoteAuthorizeHint')))
+        : null,
+      form.authType === 'key'
+        ? h('label', { style: styles.field },
+            h('span', null, t('privateKey')),
+            h('textarea', {
+              value: form.privateKey,
+              'aria-label': t('privateKey'),
+              autoCapitalize: 'off',
+              autoCorrect: 'off',
+              spellCheck: false,
+              placeholder: t('privateKeyPlaceholder'),
+              onChange: e => setForm(f => ({ ...f, privateKey: e.target.value })),
+              style: {
+                ...styles.input,
+                height: 90,
+                resize: 'vertical',
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                fontSize: 11,
+              },
+            }),
+            h('div', { style: { fontSize: 11, opacity: 0.65, lineHeight: 1.5 } }, t('privateKeyHint')),
+            form.keyMeta
+              ? h('div', {
+                  style: {
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11,
+                    color: 'var(--dsw-alias-state-success-primary, #1a7f37)',
+                  },
+                }, '✓', t('privateKeySaved'))
+              : null)
+        : null,
+      form.authType === 'key' && form.keyMeta
+        ? h('div', { style: { ...styles.field, gap: 6 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              h('span', { style: { fontSize: 12 } }, t('publicKey')),
+              h('button', {
+                style: styles.btn,
+                type: 'button',
+                onClick: () => copy('public', form.keyMeta.publicKey),
+              }, copied === 'public' ? t('copied') : t('copy'))),
+            h('code', {
+              style: {
+                fontSize: 11,
+                wordBreak: 'break-all',
+                padding: 8,
+                borderRadius: 6,
+                background: 'var(--dsw-alias-bg-l1)',
+                lineHeight: 1.5,
+              },
+            }, form.keyMeta.publicKey),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 } },
+              h('span', { style: { fontSize: 12 } }, t('fingerprint')),
+              h('button', {
+                style: styles.btn,
+                type: 'button',
+                onClick: () => copy('fingerprint', form.keyMeta.fingerprint),
+              }, copied === 'fingerprint' ? t('copied') : t('copy'))),
+            h('code', { style: { fontSize: 11, wordBreak: 'break-all' } }, form.keyMeta.fingerprint))
+        : null,
       error ? h('div', { style: styles.error }, error) : null,
       h('div', { style: styles.modalActions },
         h('button', { style: styles.btn, onClick: onCancel }, t('cancel')),

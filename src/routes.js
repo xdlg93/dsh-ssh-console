@@ -5,6 +5,9 @@
  * 这里刻意没有“保存密码”的接口，密码只在 WebSocket 的 auth 状态里。
  */
 
+import { newId } from './store.js'
+import { deletePrivateKey, keyRefFor, parsePrivateKey, savePrivateKey } from './credentials.js'
+
 /** 读请求体，限制大小避免大包打满内存。 */
 function readBody(req, limit = 64 * 1024) {
   return new Promise((resolve, reject) => {
@@ -31,6 +34,13 @@ function readBody(req, limit = 64 * 1024) {
   })
 }
 
+/** 主机对外视图：不返回凭据引用，只返回公钥元数据。 */
+function publicHost(host) {
+  if (!host) return host
+  const { credentialKey, ...rest } = host
+  return rest
+}
+
 function sendJson(res, status, value) {
   const body = JSON.stringify(value)
   res.writeHead(status, {
@@ -50,7 +60,7 @@ function integerInRange(value, min, max) {
  * 构建前缀路由处理函数。
  * @param {{ store: import('./store.js').HostStore, manager: import('./session-manager.js').SessionManager }} deps
  */
-export function createRoutes({ store, manager }) {
+export function createRoutes({ store, manager, credentials }) {
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost')
     const pathname = url.pathname.replace(/\/+$/, '')
@@ -99,10 +109,31 @@ export function createRoutes({ store, manager }) {
 
       // GET /hosts
       if (rest[0] === 'hosts' && rest.length === 1) {
-        if (req.method === 'GET') return sendJson(res, 200, { hosts: store.list() })
+        if (req.method === 'GET') return sendJson(res, 200, { hosts: store.list().map(publicHost) })
         if (req.method === 'POST') {
-          const body = await readBody(req)
-          return sendJson(res, 201, { host: store.add(body) })
+          const body = await readBody(req, 128 * 1024)
+          const id = newId('h')
+          const authType = body?.authType === 'key' ? 'key' : 'password'
+          let credentialKey
+          let keyMeta
+          if (authType === 'key') {
+            const service = credentials?.()
+            if (!service) return sendJson(res, 503, { error: 'DSH 凭据服务不可用', code: 'CREDENTIALS_UNAVAILABLE' })
+            if (!body?.privateKey) return sendJson(res, 400, { error: '请粘贴私钥' })
+            const parsed = parsePrivateKey(body.privateKey)
+            credentialKey = keyRefFor(id)
+            await savePrivateKey(service, id, parsed.privateKey)
+            keyMeta = parsed.keyMeta
+          }
+          try {
+            const host = store.add({ ...body, id, authType, credentialKey, keyMeta })
+            return sendJson(res, 201, { host: publicHost(host) })
+          } catch (err) {
+            if (credentialKey) {
+              try { await deletePrivateKey(credentials?.(), id) } catch { /* best effort */ }
+            }
+            throw err
+          }
         }
         return sendJson(res, 405, { error: '不支持的方法' })
       }
@@ -112,14 +143,37 @@ export function createRoutes({ store, manager }) {
         const id = decodeURIComponent(rest[1])
         if (req.method === 'GET') {
           const host = store.get(id)
-          return host ? sendJson(res, 200, { host }) : sendJson(res, 404, { error: '主机不存在' })
+          return host ? sendJson(res, 200, { host: publicHost(host) }) : sendJson(res, 404, { error: '主机不存在' })
         }
         if (req.method === 'PUT') {
-          const body = await readBody(req)
-          return sendJson(res, 200, { host: store.update(id, body) })
+          const body = await readBody(req, 128 * 1024)
+          const existing = store.get(id)
+          if (!existing) return sendJson(res, 404, { error: '主机不存在' })
+          const authType = body?.authType === 'key' || body?.authType === 'password'
+            ? body.authType
+            : (existing.authType ?? 'password')
+          let credentialKey = existing.credentialKey
+          let keyMeta = existing.keyMeta
+          if (authType === 'key') {
+            const service = credentials?.()
+            if (!service) return sendJson(res, 503, { error: 'DSH 凭据服务不可用', code: 'CREDENTIALS_UNAVAILABLE' })
+            if (body?.privateKey) {
+              const parsed = parsePrivateKey(body.privateKey)
+              credentialKey = credentialKey || keyRefFor(id)
+              await savePrivateKey(service, id, parsed.privateKey)
+              keyMeta = parsed.keyMeta
+            } else if (!credentialKey || !keyMeta) {
+              return sendJson(res, 400, { error: '请粘贴私钥' })
+            }
+          }
+          const host = store.update(id, { ...body, id, authType, credentialKey, keyMeta })
+          return sendJson(res, 200, { host: publicHost(host) })
         }
         if (req.method === 'DELETE') {
-          store.remove(id)
+          const removed = store.remove(id)
+          if (removed.credentialKey) {
+            try { await deletePrivateKey(credentials?.(), id) } catch { /* best effort */ }
+          }
           return sendJson(res, 200, { ok: true })
         }
         return sendJson(res, 405, { error: '不支持的方法' })

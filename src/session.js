@@ -57,13 +57,16 @@ export class SshSession {
 
   /** 开始连接。立即返回，进度通过事件汇报。 */
   connect() {
-    const { host, port, username, knownHosts, readyTimeoutMs, maxPasswordAttempts } = this.#opts
+    const { host, port, username, knownHosts, readyTimeoutMs, maxPasswordAttempts, authType, privateKey } = this.#opts
     const conn = new Client()
     this.#conn = conn
     const trusted = knownHosts?.[knownHostKey(host, port)]
 
     conn.on('ready', () => {
       if (this.#closed) return
+      // 认证完成后不再保留一份私钥字符串；ssh2 内部仍需使用的副本
+      // 由 ssh2 自己管理。
+      this.#opts.privateKey = undefined
       this.#emit({ type: 'ready' })
       this.openShell()
     })
@@ -76,7 +79,7 @@ export class SshSession {
         this.finish('hostkey')
         return
       }
-      this.#emit({ type: 'error', message: humanizeError(err), fatal: true })
+      this.#emit({ type: 'error', message: humanizeError(err, authType), fatal: true })
       this.finish('error')
     })
 
@@ -84,12 +87,36 @@ export class SshSession {
       if (!this.#closed) this.finish(this.#closeReason ?? 'closed')
     })
 
+    const authHandler = (methodsLeft, partialSuccess, next) => {
+      if (partialSuccess) {
+        next(false)
+        return
+      }
+      if (this.#attempts >= maxPasswordAttempts) {
+        this.#emit({
+          type: 'error',
+          message: '密码错误次数过多，连接已断开。',
+          fatal: true,
+        })
+        this.#closeReason = 'auth-failed'
+        next(false)
+        return
+      }
+      const attemptsLeft = maxPasswordAttempts - this.#attempts
+      this.#attempts++
+      this.#askPassword(next, attemptsLeft)
+    }
+
     try {
       conn.connect({
         host,
         port,
         username,
         readyTimeout: readyTimeoutMs,
+        ...(privateKey ? { privateKey } : {}),
+        // key 认证交给 ssh2 的 privateKey 自动完成；有 authHandler 时
+        // ssh2 会先问 handler，反而绕开 privateKey。
+        ...(authType === 'key' ? {} : { authHandler }),
 
         // 定期发 SSH 心跳，减少 NAT 和中间设备回收空闲连接。
         keepaliveInterval: 15000,
@@ -113,29 +140,9 @@ export class SshSession {
           return true
         },
 
-        // 交互式认证：先问密码，拿到再提交。
-        authHandler: (methodsLeft, partialSuccess, next) => {
-          if (partialSuccess) {
-            next(false)
-            return
-          }
-          if (this.#attempts >= maxPasswordAttempts) {
-            this.#emit({
-              type: 'error',
-              message: '密码错误次数过多，连接已断开。',
-              fatal: true,
-            })
-            this.#closeReason = 'auth-failed'
-            next(false)
-            return
-          }
-          const attemptsLeft = maxPasswordAttempts - this.#attempts
-          this.#attempts++
-          this.#askPassword(next, attemptsLeft)
-        },
       })
     } catch (err) {
-      this.#emit({ type: 'error', message: humanizeError(err), fatal: true })
+      this.#emit({ type: 'error', message: humanizeError(err, authType), fatal: true })
       this.finish('error')
     }
   }
@@ -275,13 +282,17 @@ export class SshSession {
     this.#pendingPassword = undefined
     this.#pendingInput = ''
     this.#stream = undefined
+    this.#opts.privateKey = undefined
     this.#emit({ type: 'close', reason })
   }
 }
 
 /** 把 ssh2 的错误消息换成用户看得懂的中文。 */
-function humanizeError(err) {
+function humanizeError(err, authType) {
   const message = String(err?.message ?? err)
+  if (authType === 'key' && /All configured authentication methods failed/i.test(message)) {
+    return '公钥认证失败，请检查目标机的 authorized_keys。'
+  }
   if (/All configured authentication methods failed/i.test(message)) {
     return '认证失败：密码错误或该账号不允许密码登录'
   }

@@ -53,6 +53,20 @@ export function newId(prefix) {
  * 校验并规范化一条主机记录。
  * 只接受白名单字段，避免前端塞进任意键（例如 password）后被持久化。
  */
+function normalizeKeyMeta(value) {
+  if (!value || typeof value !== 'object') return undefined
+  const type = String(value.type ?? '').trim()
+  const publicKey = String(value.publicKey ?? '').trim()
+  const fingerprint = String(value.fingerprint ?? '').trim()
+  if (!type || !publicKey || !fingerprint.startsWith('SHA256:')) return undefined
+  return {
+    type,
+    publicKey,
+    fingerprint,
+    comment: String(value.comment ?? '').trim(),
+  }
+}
+
 export function normalizeHost(input, existing) {
   const host = String(input?.host ?? '').trim()
   if (!host) throw new Error('地址不能为空')
@@ -68,13 +82,26 @@ export function normalizeHost(input, existing) {
   if (/\s/.test(username)) throw new Error('用户名不能包含空白字符')
 
   const name = String(input?.name ?? '').trim() || `${username}@${host}`
+  const candidateId = String(input?.id ?? '').trim()
+  const id = existing?.id
+    ?? (/^h_[a-z0-9]+$/.test(candidateId) ? candidateId : newId('h'))
+  const authType = input?.authType === 'key' || input?.authType === 'password'
+    ? input.authType
+    : (existing?.authType ?? 'password')
+  const credentialKey = typeof input?.credentialKey === 'string' && input.credentialKey
+    ? input.credentialKey
+    : existing?.credentialKey
+  const keyMeta = normalizeKeyMeta(input?.keyMeta) ?? existing?.keyMeta
 
   return {
-    id: existing?.id ?? newId('h'),
+    id,
     name,
     host,
     port,
     username,
+    authType,
+    ...(credentialKey ? { credentialKey } : {}),
+    ...(keyMeta ? { keyMeta } : {}),
     createdAt: existing?.createdAt ?? Date.now(),
     updatedAt: Date.now(),
   }
@@ -129,9 +156,10 @@ export class HostStore {
 
   remove(id) {
     const hosts = this.list()
-    const next = hosts.filter(h => h.id !== id)
-    if (next.length === hosts.length) throw new Error('主机不存在')
-    writeJson(this.#hostsPath, next)
+    const removed = hosts.find(h => h.id === id)
+    if (!removed) throw new Error('主机不存在')
+    writeJson(this.#hostsPath, hosts.filter(h => h.id !== id))
+    return removed
   }
 
   /** known_hosts 以 "host:port" 为键，值为已信任的主机公钥指纹。 */

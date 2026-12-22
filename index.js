@@ -47,13 +47,14 @@ function resolveDataDir(config) {
 export function apply(ctx, config) {
   const store = new HostStore(resolveDataDir(config))
   const logger = ctx.logger ?? console
-  const manager = new SessionManager({ store, config, logger })
+  const credentials = () => ctx.get('credentials')
+  const manager = new SessionManager({ store, config, logger, credentials })
   const gateway = createWsGateway({ manager, logger })
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/api/dsh-ssh',
-    handler: createRoutes({ store, manager }),
+    handler: createRoutes({ store, manager, credentials }),
   }), 'ssh-console: rest routes')
 
   ctx.effect(() => ctx.webServer.registerUpgrade({
