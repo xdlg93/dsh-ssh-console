@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.1.10
+
+Key file name support and clearer SSH failure messages.
+
+### Added
+
+- A per-host **Key file name** field in private-key mode. The copyable key
+  commands use it for the private key, public key and `ssh-copy-id` path.
+- The `ssh-keygen -C` comment now follows the key name suffix:
+  `id_ed25519_prod` becomes `-C "prod"`, while plain `id_ed25519` keeps
+  `dsh-ssh-console`.
+- The key file name is stored on the host record, so editing the host restores
+  the same name after a Host restart.
+
+### Fixed
+
+- A fatal SSH error followed by the Host's `closed` message no longer
+  overwrites the error. The terminal now shows the real reason, for example
+  `Error: 公钥认证失败，请检查目标机的 authorized_keys`, instead of only
+  `Disconnected`.
+- The optional new-key command uses the current key file name without an
+  automatic `_dsh` suffix.
+
+### Changed
+
+- The key generation hint now says an existing key with the same name is
+  skipped, instead of naming `id_ed25519` specifically.
+
+### Known issues
+
+- DSH credentials has no per-plugin ACL and stores records unencrypted. Use
+  trusted plugins only and protect backups.
+- No passphrase, keyboard-interactive/2FA, SFTP, or port forwarding.
+
 ## 0.1.9
 
 Private key login stored in DSH credentials, with copyable key setup commands.
