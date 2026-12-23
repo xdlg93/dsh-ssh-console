@@ -347,6 +347,17 @@ export class SessionStore {
         break
 
       case 'closed':
+        // Host 在致命错误后紧接着发 closed。不要用 closed 覆盖具体
+        // 错误，否则界面只剩“连接已断开”，看不到公钥认证失败等原因。
+        if (session.status === 'error') {
+          session.pending = null
+          session.sessionId = null
+          session.attachToken = null
+          session.lastSeq = null
+          this.#persist()
+          this.#notify(session.scopeId, session.hostId)
+          break
+        }
         session.status = 'closed'
         session.message = msg.reason ?? ''
         session.pending = null

@@ -92,6 +92,8 @@ export function normalizeHost(input, existing) {
     ? input.credentialKey
     : existing?.credentialKey
   const keyMeta = normalizeKeyMeta(input?.keyMeta) ?? existing?.keyMeta
+  const candidateKeyName = String(input?.keyName ?? '').trim()
+  const keyName = /^[A-Za-z0-9._-]+$/.test(candidateKeyName) ? candidateKeyName : existing?.keyName
 
   return {
     id,
@@ -102,6 +104,7 @@ export function normalizeHost(input, existing) {
     authType,
     ...(credentialKey ? { credentialKey } : {}),
     ...(keyMeta ? { keyMeta } : {}),
+    ...(keyName ? { keyName } : {}),
     createdAt: existing?.createdAt ?? Date.now(),
     updatedAt: Date.now(),
   }

@@ -137,6 +137,7 @@ export function HostDialog({ t, initial, onCancel, onSubmit }) {
     port: initial?.port ?? 22,
     username: initial?.username ?? '',
     authType: initial?.authType === 'key' ? 'key' : 'password',
+    keyName: initial?.keyName ?? 'id_ed25519',
     privateKey: '',
     keyMeta: initial?.keyMeta ?? null,
   }))
@@ -167,6 +168,9 @@ export function HostDialog({ t, initial, onCancel, onSubmit }) {
         authType: form.authType,
       }
       if (form.authType === 'key') {
+        const keyName = form.keyName.trim()
+        if (!/^[A-Za-z0-9._-]+$/.test(keyName)) throw new Error(t('keyNameInvalid'))
+        payload.keyName = keyName
         const privateKey = form.privateKey.trim()
         if (privateKey) payload.privateKey = privateKey
         else if (!form.keyMeta) throw new Error(t('privateKeyRequired'))
@@ -177,6 +181,9 @@ export function HostDialog({ t, initial, onCancel, onSubmit }) {
     }
   }
 
+  const keyName = /^[A-Za-z0-9._-]+$/.test(form.keyName) ? form.keyName : 'id_ed25519'
+  const keyPath = `~/.ssh/${keyName}`
+  const keyComment = keyName.replace(/^id_(?:ed25519|rsa|ecdsa)_?/, '') || 'dsh-ssh-console'
   const localTarget = ['127.0.0.1', 'localhost', '::1'].includes(form.host)
   const target = form.host
     ? `${form.username || 'user'}@${form.host}`
@@ -184,8 +191,8 @@ export function HostDialog({ t, initial, onCancel, onSubmit }) {
   const targetArg = form.host ? `'${target.replace(/'/g, "'\\''")}'` : 'user@host'
   const port = Number(form.port) || 22
   const authorizeCommand = localTarget
-    ? 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
-    : `ssh-copy-id${port === 22 ? '' : ` -p ${port}`} -i ~/.ssh/id_ed25519.pub ${targetArg}`
+    ? `mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat ${keyPath}.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`
+    : `ssh-copy-id${port === 22 ? '' : ` -p ${port}`} -i ${keyPath}.pub ${targetArg}`
 
   const commandStep = (id, title, command, hint) => h('div', {
     key: id,
@@ -253,12 +260,26 @@ export function HostDialog({ t, initial, onCancel, onSubmit }) {
           h('option', { value: 'password' }, t('authPassword')),
           h('option', { value: 'key' }, t('authKey')))),
       form.authType === 'key'
+        ? h('label', { style: styles.field },
+            h('span', null, t('keyName')),
+            h('input', {
+              style: styles.input,
+              value: form.keyName,
+              autoCapitalize: 'off',
+              autoCorrect: 'off',
+              spellCheck: false,
+              placeholder: 'id_ed25519',
+              onChange: e => setForm(f => ({ ...f, keyName: e.target.value })),
+            }),
+            h('div', { style: { fontSize: 11, opacity: 0.65, lineHeight: 1.5 } }, t('keyNameHint')))
+        : null,
+      form.authType === 'key'
         ? h('div', { style: { ...styles.field, gap: 8 } },
             h('div', { style: { fontSize: 12, fontWeight: 600 } }, t('keySetupTitle')),
             h('div', { style: { fontSize: 11, opacity: 0.65, lineHeight: 1.5 } }, t('keySetupHint')),
-            commandStep('keygen', t('keyStepGenerate'), 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && { [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -C "dsh-ssh-console"; }', t('keyStepGenerateHint')),
-            commandStep('keynew', t('keyStepNew'), 'ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_dsh -C "dsh-ssh-console"', t('keyStepNewHint')),
-            commandStep('keycat', t('keyStepShow'), 'cat ~/.ssh/id_ed25519', t('keyStepShowHint')),
+            commandStep('keygen', t('keyStepGenerate'), `mkdir -p ~/.ssh && chmod 700 ~/.ssh && { [ -f ${keyPath} ] || ssh-keygen -t ed25519 -f ${keyPath} -C "${keyComment}"; }`, t('keyStepGenerateHint')),
+            commandStep('keynew', t('keyStepNew'), `ssh-keygen -t ed25519 -f ${keyPath} -C "${keyComment}"`, t('keyStepNewHint')),
+            commandStep('keycat', t('keyStepShow'), `cat ${keyPath}`, t('keyStepShowHint')),
             commandStep('keyauth', t('keyStepAuthorize'), authorizeCommand, localTarget ? t('keyLocalAuthorizeHint') : t('keyRemoteAuthorizeHint')))
         : null,
       form.authType === 'key'
