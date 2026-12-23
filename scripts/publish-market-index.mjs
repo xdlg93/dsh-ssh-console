@@ -57,10 +57,18 @@ versions.push({
   tgz: `${PAGES}/pkg/${PKG}-${manifest.version}.tgz`,
   ...(tarballDigest === null ? {} : { tgzSha256: tarballDigest }),
 })
-// 市场要求版本按 SemVer 降序；同构条目直接逆序字符串比较即可。
-versions.sort((left, right) => (left.version === right.version
-  ? 0
-  : (left.version > right.version ? -1 : 1)))
+// 市场要求版本按 SemVer 降序。不能直接比较字符串，否则 0.1.10
+// 会排在 0.1.2 后面，市场会把 0.1.9 当成最新版。
+function compareVersions(left, right) {
+  const a = left.split('.').map(part => Number.parseInt(part, 10) || 0)
+  const b = right.split('.').map(part => Number.parseInt(part, 10) || 0)
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const diff = (b[i] ?? 0) - (a[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return right.localeCompare(left)
+}
+versions.sort((left, right) => compareVersions(left.version, right.version))
 
 const index = {
   format: 1,
