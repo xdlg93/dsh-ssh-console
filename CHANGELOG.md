@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.11
+
+DSH 0.4 credential record compatibility.
+
+### Fixed
+
+- DSH 0.4 accepts only lowercase letters, digits and hyphens in each segment of
+  a credential record name. New host ids now use `h-...`, and legacy `h_...`
+  ids are sanitized when building credential keys.
+- A host record with an old underscore id can no longer make the credentials
+  document fail to load at startup.
+
+### Added
+
+- Regression tests for credential key normalization and host id generation.
+
+### Known issues
+
+- DSH credentials has no per-plugin ACL and stores records unencrypted. Use
+  trusted plugins only and protect backups.
+- No passphrase, keyboard-interactive/2FA, SFTP, or port forwarding.
+
 ## 0.1.10
 
 Key file name support and clearer SSH failure messages.
