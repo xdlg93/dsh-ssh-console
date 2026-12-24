@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.12
+
+A single DSH engine range through 0.4.x.
+
+### Changed
+
+- `engines.dsh` is now `>=0.2.3-alpha.2 <0.5.0-0`, covering every 0.2.3+,
+  0.3.x and 0.4.x release and prerelease. 0.5.0 and its prereleases are
+  excluded.
+- Added a semver test that mirrors DSH's `includePrerelease: true`
+  compatibility check.
+
+### Known issues
+
+- DSH credentials has no per-plugin ACL and stores records unencrypted. Use
+  trusted plugins only and protect backups.
+- No passphrase, keyboard-interactive/2FA, SFTP, or port forwarding.
+
 ## 0.1.11
 
 DSH 0.4 credential record compatibility.
