@@ -44,9 +44,16 @@ function writeJson(file, value) {
   }
 }
 
-/** 生成一个短 id。不需要密码学强度，只要在本机不重复。 */
+/**
+ * 生成一个短 id。不需要密码学强度，只要在本机不重复。
+ *
+ * 分隔符必须是连字符而不是下划线：DSH 0.4 起凭据记录名 `<scope>/<id>` 的每一段
+ * 只允许小写字母、数字和连字符，而主机 id 会拼进凭据记录名
+ * （见 credentials.js 的 keyRefFor）。用下划线会让整份 .credentials.yaml 在
+ * 启动时被拒绝，0.4 起这会直接导致 startup failed。
+ */
 export function newId(prefix) {
-  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  return `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
 }
 
 /**
@@ -83,8 +90,9 @@ export function normalizeHost(input, existing) {
 
   const name = String(input?.name ?? '').trim() || `${username}@${host}`
   const candidateId = String(input?.id ?? '').trim()
+  // 只接受新格式（连字符）。旧的 `h_` 前缀 id 已由 hosts.json 迁移脚本改写。
   const id = existing?.id
-    ?? (/^h_[a-z0-9]+$/.test(candidateId) ? candidateId : newId('h'))
+    ?? (/^h-[a-z0-9]+$/.test(candidateId) ? candidateId : newId('h'))
   const authType = input?.authType === 'key' || input?.authType === 'password'
     ? input.authType
     : (existing?.authType ?? 'password')

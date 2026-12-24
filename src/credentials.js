@@ -12,8 +12,15 @@ const { utils } = ssh2
 const OWNER = 'dsh-ssh-console'
 const MAX_KEY_BYTES = 64 * 1024
 
+/**
+ * 凭据记录名。DSH 0.4 起每一段只允许小写字母、数字和连字符，
+ * 而 hostId 来自存储文件（可能是旧版本写的 `h_xxx`），所以这里再兜一层：
+ * 任何非法字符都替换成连字符，保证记录名永远合规，不会让整份
+ * .credentials.yaml 在启动时被拒绝。
+ */
 export function keyRefFor(hostId) {
-  return `${OWNER}/${hostId}`
+  const safe = String(hostId ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '-')
+  return `${OWNER}/${safe}`
 }
 
 function publicBlob(key) {

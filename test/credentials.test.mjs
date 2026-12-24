@@ -11,6 +11,12 @@ import {
 
 const { utils } = ssh2
 
+test('normalizes credential record names for DSH 0.4', () => {
+  assert.equal(keyRefFor('h_ABC123'), 'dsh-ssh-console/h-abc123')
+  assert.equal(keyRefFor('h-abc123'), 'dsh-ssh-console/h-abc123')
+  assert.equal(keyRefFor('H-ABC_123'), 'dsh-ssh-console/h-abc-123')
+})
+
 function fakeCredentials() {
   const records = new Map()
   return {
