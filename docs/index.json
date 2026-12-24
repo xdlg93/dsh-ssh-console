@@ -48,6 +48,20 @@
       },
       "versions": [
         {
+          "version": "0.1.11",
+          "publishTimestamp": 1798082164,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xdlg93/dsh-ssh-console",
+            "commit": "75360e721bcab1b054c16eca9da3c0b518035b9a"
+          },
+          "engines": {
+            "dsh": "^0.2.3-alpha.2 || ^0.3.0-rc.1 || ^0.4.0-alpha.1"
+          },
+          "tgz": "https://xdlg93.github.io/dsh-ssh-console/pkg/dsh-ssh-console-0.1.11.tgz",
+          "tgzSha256": "0964072d3d77d934404739b5e102c1865a9ec8750049602860938e59285c233c"
+        },
+        {
           "version": "0.1.10",
           "publishTimestamp": 1798011926,
           "source": {
