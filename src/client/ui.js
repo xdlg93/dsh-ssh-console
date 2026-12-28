@@ -9,6 +9,7 @@ import { styles, keyBtnStyle } from './styles.js'
 import { IconPlus, IconEdit, IconTrash, IconCollapse, IconExpand, IconPalette } from './icons.js'
 import { THEMES, getAppearance, setAppearance, subscribeAppearance } from './appearance.js'
 import { api } from './session-store.js'
+import { resolveKeyName } from './key-name.js'
 
 /** iOS 输入辅助条大约 44px，网页读不到真实高度。 */
 const ASSISTANT_BAR_ESTIMATE = 44
@@ -137,7 +138,7 @@ export function HostDialog({ t, initial, onCancel, onSubmit }) {
     port: initial?.port ?? 22,
     username: initial?.username ?? '',
     authType: initial?.authType === 'key' ? 'key' : 'password',
-    keyName: initial?.keyName ?? 'id_ed25519',
+    keyName: resolveKeyName(initial),
     privateKey: '',
     keyMeta: initial?.keyMeta ?? null,
   }))
