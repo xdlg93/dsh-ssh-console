@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.13
+
+Show the saved key file name when editing a host.
+
+### Fixed
+
+- Editing a saved host now shows its stored key file name instead of always
+  falling back to `id_ed25519`.
+- Legacy key hosts that recorded the default name recover the suffix from the
+  key comment, so the copyable commands use the actual key file.
+- New hosts still default to `id_ed25519`.
+
+### Added
+
+- Unit tests for key-name resolution.
+
+### Known issues
+
+- DSH credentials has no per-plugin ACL and stores records unencrypted. Use
+  trusted plugins only and protect backups.
+- No passphrase, keyboard-interactive/2FA, SFTP, or port forwarding.
+
 ## 0.1.12
 
 A single DSH engine range through 0.4.x.
