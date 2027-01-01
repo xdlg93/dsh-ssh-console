@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.14
+
+Lower the supported DSH floor to 0.2.1-rc.1.
+
+### Changed
+
+- `engines.dsh` is now `>=0.2.1-rc.1 <0.5.0-0`, covering DSH 0.2.1-rc.1 and
+  every later 0.2.x, 0.3.x and 0.4.x release and prerelease, while excluding
+  0.5.0 and its prereleases.
+- Audited the client, Host, sidebar, slot and credentials APIs against the
+  DSH 0.2.1-rc.1 source; no plugin code change was required.
+
+### Added
+
+- Extended the semver engine test to accept 0.2.1-rc.1 and reject earlier
+  prereleases and 0.5.0.
+
+### Known issues
+
+- DSH credentials has no per-plugin ACL and stores records unencrypted. Use
+  trusted plugins only and protect backups.
+- No passphrase, keyboard-interactive/2FA, SFTP, or port forwarding.
+
 ## 0.1.13
 
 Show the saved key file name when editing a host.
