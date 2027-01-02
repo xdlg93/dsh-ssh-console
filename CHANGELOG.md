@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.15
+
+Fix terminal connections in DSH Desktop.
+
+### Fixed
+
+- DSH Desktop serves the page from a custom `dsh-app://` origin. The terminal
+  WebSocket now uses the Host origin exposed by
+  `__DSH_TRANSPORT__.streamBaseUrl` instead of the page origin, so SSH sessions
+  attach in Desktop instead of failing with "连接已断开".
+- Browser pages keep using the page origin for their WebSocket, and an
+  unsupported page origin now produces a clear error.
+
+### Added
+
+- Unit tests for terminal WebSocket URL resolution in browser and Desktop
+  carriers.
+
+### Known issues
+
+- DSH credentials has no per-plugin ACL and stores records unencrypted. Use
+  trusted plugins only and protect backups.
+- No passphrase, keyboard-interactive/2FA, SFTP, or port forwarding.
+
 ## 0.1.14
 
 Lower the supported DSH floor to 0.2.1-rc.1.
