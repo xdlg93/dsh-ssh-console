@@ -10,8 +10,9 @@
  * 同一个主机在左右两侧各有一条独立 Host 会话。
  */
 import { TerminalView, isDarkTheme } from './terminal.js'
+import { API, resolveWsUrl } from './ws-url.js'
 
-export const API = '/api/dsh-ssh'
+export { API }
 const SESSION_STORAGE_KEY = 'dsh-ssh-console.sessions'
 const SCOPE_SEP = '\u0000'
 
@@ -245,9 +246,7 @@ export class SessionStore {
       session.ws = null
     }
 
-    const url = new URL(`${API}/ws`, window.location.origin)
-    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-    const ws = new WebSocket(url.toString())
+    const ws = new WebSocket(resolveWsUrl())
     ws.binaryType = 'arraybuffer'
     session.ws = ws
     session.status = 'connecting'
